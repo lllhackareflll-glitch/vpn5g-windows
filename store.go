@@ -19,7 +19,7 @@ const (
 	subTxtURL      = "https://taha97kh-vpn5g-app.static.hf.space/sub.txt"
 	freeV2rayURL   = "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/verified/configs.txt"
 	barryFarURL    = "https://raw.githubusercontent.com/barry-far/V2ray-Config/main/All_Configs_Sub.txt"
-	appConfigURL   = "https://taha97kh-vpn5g-app.static.hf.space/app_config.json"
+	appConfigURL   = "https://atvcpfnnmwguhjvhbbfj.supabase.co/storage/v1/object/public/vpn5g-config/app_config.json"
 
 	// Per GitHub source, ping-test at most this many sampled lines per refresh.
 	maxSamplePerGitHub = 300
