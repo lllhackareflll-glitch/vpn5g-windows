@@ -4,7 +4,9 @@ import (
 	"archive/zip"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -117,6 +119,87 @@ func TestParseLinkVMess(t *testing.T) {
 	}
 	if _, err := buildOutbound(e); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestNeutralName(t *testing.T) {
+	// The label must not depend on the source remark in the fragment.
+	a := neutralName("vless://id@1.2.3.4:443#@ChannelA")
+	b := neutralName("vless://id@1.2.3.4:443#@ChannelB")
+	c := neutralName("vless://id@1.2.3.4:443")
+	if a != b || a != c {
+		t.Errorf("neutralName depends on the fragment: %q vs %q vs %q", a, b, c)
+	}
+	// Deterministic per identity.
+	if got := neutralName("vless://id@1.2.3.4:443"); got != a {
+		t.Errorf("neutralName not deterministic: %q vs %q", got, a)
+	}
+	// The pool shows a mix of both forms.
+	seen := map[string]bool{}
+	for i := 0; i < 20; i++ {
+		seen[neutralName(fmt.Sprintf("vless://id-%d@1.2.3.4:443", i))] = true
+	}
+	if len(seen) != 2 {
+		t.Errorf("expected both name forms across 20 configs, got %v", seen)
+	}
+}
+
+func TestParseLinkNameNeutralised(t *testing.T) {
+	// No config may show a third-party name: every parsed link is
+	// labelled with one of the two bot forms, whatever its remark says —
+	// while the country still comes from the remark.
+	cases := []struct{ raw, country, foreign string }{
+		// vless fragment with a flag + @handle.
+		{"vless://505997ba-cbdb-466e-a3ad-69c6a4553b38@151.101.25.242:80?security=none&encryption=none&type=ws#%F0%9F%87%B3%F0%9F%87%B1%20NL%20%7C%20%40Raydikalx%20%7C%20C59792", "Netherlands", "@Raydikalx"},
+		// trojan fragment with a channel name.
+		{"trojan://pass123@1.2.3.4:443?sni=example.com#NL%40Azaranv2ray", "Other", "Azaranv2ray"},
+		// ss fragment.
+		{"ss://" + base64.StdEncoding.EncodeToString([]byte("aes-256-gcm:secret")) + "@5.6.7.8:8388#%40SomeChannel", "Other", "SomeChannel"},
+		// no remark at all: the host must not become the name either.
+		{"vless://505997ba-cbdb-466e-a3ad-69c6a4553b38@151.101.25.242:80?security=none&encryption=none&type=ws", "Other", "151.101.25.242"},
+	}
+	for _, c := range cases {
+		e, err := parseLink(c.raw)
+		if err != nil {
+			t.Fatalf("parseLink(%q): %v", c.raw, err)
+		}
+		if e.Name != "Telegram : VPN5G_IRBOT" && e.Name != "تلگرام | VPN5G_IRBOT" {
+			t.Errorf("parseLink(%q): Name = %q, want one of the two bot forms", c.raw, e.Name)
+		}
+		if strings.Contains(e.Name, c.foreign) {
+			t.Errorf("parseLink(%q): Name %q leaks the source name %q", c.raw, e.Name, c.foreign)
+		}
+		if e.Country != c.country {
+			t.Errorf("parseLink(%q): Country = %q, want %q", c.raw, e.Country, c.country)
+		}
+		// Same link again: same label (deterministic).
+		e2, err := parseLink(c.raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e2.Name != e.Name {
+			t.Errorf("parseLink(%q): Name changed across parses: %q vs %q", c.raw, e.Name, e2.Name)
+		}
+	}
+	// vmess ps with a channel name.
+	payload, _ := json.Marshal(map[string]any{
+		"v": "2", "ps": "🇩🇪 @SomeChannel | DE-01", "add": "9.9.9.9", "port": "443",
+		"id": "3786e67a-41eb-4b92-b31e-417e89493b93", "aid": "0",
+		"net": "ws", "type": "none", "host": "example.com",
+		"path": "/ws", "tls": "tls", "sni": "example.com",
+	})
+	e, err := parseLink("vmess://" + base64.StdEncoding.EncodeToString(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Name != "Telegram : VPN5G_IRBOT" && e.Name != "تلگرام | VPN5G_IRBOT" {
+		t.Errorf("vmess: Name = %q, want one of the two bot forms", e.Name)
+	}
+	if strings.Contains(e.Name, "SomeChannel") {
+		t.Errorf("vmess: Name %q leaks the source name", e.Name)
+	}
+	if e.Country != "Germany" {
+		t.Errorf("vmess: Country = %q, want %q", e.Country, "Germany")
 	}
 }
 
