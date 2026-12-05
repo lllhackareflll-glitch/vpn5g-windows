@@ -4,9 +4,27 @@ package main
 
 import (
 	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
 
 	"github.com/getlantern/systray"
 )
+
+// openAppWindow opens the app's own window (vpn5g-ui.exe, the WebView2
+// launcher) when it sits next to this exe; otherwise it falls back to
+// the browser. The launcher brings the running window to front when the
+// app is already up, so this never starts a second tunnel.
+func openAppWindow() {
+	if exe, err := os.Executable(); err == nil {
+		ui := filepath.Join(filepath.Dir(exe), "vpn5g-ui.exe")
+		if _, err := os.Stat(ui); err == nil {
+			_ = exec.Command(ui).Start()
+			return
+		}
+	}
+	_ = openBrowser("http://127.0.0.1:17890")
+}
 
 // tray.go — the Windows system tray (v2.0.0). No console window anymore
 // (the binary is built with -H=windowsgui); the tray is the app's face
@@ -31,11 +49,11 @@ func runTray(conn *connection, onQuit func()) chan struct{} {
 					select {
 					case <-mConnect.ClickedCh:
 						// The forced-ad rule applies here too: when an ad
-						// is due, open the browser UI so the user sees
+						// is due, open the app window so the user sees
 						// the interstitial and connects from there. The
 						// tray never bypasses the ad.
 						if ad := pickAd(subCache.get()); ad != nil {
-							_ = openBrowser("http://127.0.0.1:17890")
+							openAppWindow()
 							continue
 						}
 						adGate.noteUserConnectAttempt()
@@ -45,7 +63,7 @@ func runTray(conn *connection, onQuit func()) chan struct{} {
 					case <-mDisconnect.ClickedCh:
 						conn.disconnect()
 					case <-mOpen.ClickedCh:
-						_ = openBrowser("http://127.0.0.1:17890")
+						openAppWindow()
 					case <-mQuit.ClickedCh:
 						systray.Quit()
 						onQuit()
