@@ -170,7 +170,9 @@ func fetchLiveConfigs() []*ServerEntry {
 			ID:       entryID(le.URI),
 			Protocol: strings.ToLower(strings.TrimSpace(le.Protocol)),
 			Country:  strings.TrimSpace(le.Country),
-			Name:     strings.TrimSpace(le.Name),
+			// Live-list names are neutralised like every other source:
+			// only the bot's own name may appear (see neutralName).
+			Name:     neutralName(le.URI),
 			URI:      strings.TrimSpace(le.URI),
 			Host:     le.Host,
 			Port:     le.Port,
