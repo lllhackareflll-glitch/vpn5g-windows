@@ -2,7 +2,7 @@
 ;
 ; Built by CI (see .github/workflows/build-windows.yml, job "installer"):
 ;   1. the "build" job produces VPN5G-Windows.zip (vpn5g.exe + xray.exe +
-;      README-FA.md);
+;      vpn5g-ui.exe + README-FA.md);
 ;   2. the "installer" job builds nmhost.exe and stages everything under
 ;      installer/staging/;
 ;   3. ISCC compiles this script into "TAHA VPN 5G Setup.exe".
@@ -20,7 +20,7 @@
 ; fixed id (derived from the extension's public key in manifest.json);
 ; if the extension key ever changes, ExtensionID here must change too.
 
-#define AppVersion "2.1.1"
+#define AppVersion "2.2.0"
 #define AppName "TAHA VPN 5G"
 #define ExtensionID "piknplkcmlhcmpngpjobbcflldoeailb"
 
@@ -47,7 +47,7 @@ MinVersion=10.0
 OutputDir=output
 OutputBaseFilename=TAHA VPN 5G Setup
 SetupIconFile=..\icon.ico
-UninstallDisplayIcon={app}\vpn5g.exe
+UninstallDisplayIcon={app}\vpn5g-ui.exe
 WizardStyle=modern
 Compression=lzma2
 SolidCompression=yes
@@ -79,17 +79,17 @@ SetupWindowTitle=نصب — %1
 UninstallAppTitle=حذف — %1
 UninstallWindowTitle=حذف — %1
 WelcomeLabel1=به جادوگر نصب [name] خوش آمدید
-WelcomeLabel2=این برنامه [name] را روی رایانه‌ی شما نصب می‌کند.%n%nتوصیه می‌شود پیش از ادامه، همه‌ی برنامه‌های دیگر را ببندید.
+WelcomeLabel2=[name] فیلترشکن سریع و امن شماست؛ با یک کلیک به سریع‌ترین سرور وصل می‌شوید. برنامه در پنجره‌ی خودش باز می‌شود و نیازی به مرورگر ندارد.%n%nتوصیه می‌شود پیش از ادامه، همه‌ی برنامه‌های دیگر را ببندید.
 ClickNext=برای ادامه «بعدی» را بزنید؛ برای بازگشت «بازگشت» را بزنید.
 ClickInstall=برای ادامه‌ی نصب «نصب» را بزنید؛ برای بازبینی یا تغییر تنظیمات «بازگشت» را بزنید.
 ClickFinish=برای خروج از نصب «پایان» را بزنید.
 FinishedHeadingLabel=تکمیل جادوگر نصب [name]
-FinishedLabel=نصب [name] روی رایانه‌ی شما کامل شد.
+FinishedLabel=نصب [name] روی رایانه‌ی شما کامل شد.%n%nکانال: @VPNCRACKNET — ربات: @VPN5G_IRBot%nسازنده: Aref Kh%n%nبرای شروع، روی آیکون برنامه در دسکتاپ یا منوی شروع کلیک کنید؛ برنامه در پنجره‌ی خودش باز می‌شود.
 SelectDirTitle=انتخاب محل نصب
-SelectDirLabel3=برنامه‌ی [name] در پوشه‌ی زیر نصب می‌شود.%n%nبرای ادامه «بعدی» را بزنید. برای انتخاب پوشه‌ای دیگر «مرور» را بزنید.
+SelectDirLabel3=برنامه‌ی [name] در پوشه‌ی زیر نصب می‌شود؛ نصب فقط برای همین کاربر است و نیازی به دسترسی مدیر (ادمین) ندارد.%n%nبرای ادامه «بعدی» را بزنید؛ برای انتخاب پوشه‌ای دیگر «مرور» را بزنید.
 SelectDirBrowseLabel=برای ادامه «بعدی» را بزنید. برای انتخاب پوشه‌ای دیگر «مرور» را بزنید.
 DiskSpaceMBLabel=حداقل [mb] مگابایت فضای خالی لازم است.
-ReadyLabel1=آماده‌ی نصب
+ReadyLabel1=آماده‌ی نصب%n%nبا زدن «نصب»، برنامه در پوشه‌ی انتخاب‌شده نصب می‌شود و میانبر آن در منوی شروع و روی دسکتاپ ساخته می‌شود.
 ButtonBack=بازگشت
 ButtonNext=بعدی
 ButtonInstall=نصب
@@ -112,13 +112,14 @@ Name: "desktopicon"; Description: "{cm:DesktopIcon}"; GroupDescription: "{cm:Add
 
 [Files]
 Source: "staging\vpn5g.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "staging\vpn5g-ui.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\xray.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\nmhost.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\README-FA.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#AppName}\{#AppName}"; Filename: "{app}\vpn5g.exe"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\vpn5g.exe"; Tasks: desktopicon
+Name: "{autoprograms}\{#AppName}\{#AppName}"; Filename: "{app}\vpn5g-ui.exe"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\vpn5g-ui.exe"; Tasks: desktopicon
 Name: "{autoprograms}\{#AppName}\حذف {#AppName}"; Filename: "{uninstallexe}"
 
 [Registry]
@@ -127,7 +128,7 @@ Name: "{autoprograms}\{#AppName}\حذف {#AppName}"; Filename: "{uninstallexe}"
 Root: HKCU; Subkey: "Software\Google\Chrome\NativeMessagingHosts\com.taha97kh.vpn5g"; ValueType: string; ValueName: ""; ValueData: "{app}\com.taha97kh.vpn5g.json"; Flags: uninsdeletekey
 
 [Run]
-Filename: "{app}\vpn5g.exe"; Description: "اجرای {#AppName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\vpn5g-ui.exe"; Description: "اجرای {#AppName}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 ; 1) Ask the running app to disconnect the tunnel and exit cleanly
@@ -135,6 +136,7 @@ Filename: "{app}\vpn5g.exe"; Description: "اجرای {#AppName}"; Flags: nowait
 Filename: "{sys}\curl.exe"; Parameters: "-s -m 5 -X POST http://127.0.0.1:17890/api/quit"; Flags: runhidden skipifdoesntexist
 ; 2) Fallbacks: make sure no tunnel process survives the uninstall.
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM vpn5g.exe"; Flags: runhidden
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM vpn5g-ui.exe"; Flags: runhidden
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM xray.exe"; Flags: runhidden
 
 [UninstallDelete]
