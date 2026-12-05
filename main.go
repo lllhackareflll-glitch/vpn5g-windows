@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	appVersion     = "v2.1.1"
+	appVersion     = "v2.2.0"
 	proxyPort      = 10809
 	uiPort         = 17890
 	sessionMinutes = 30
@@ -34,7 +34,11 @@ func main() {
 	// just open the running instance's UI and exit.
 	if ensureSingleInstance() {
 		log.Println("another instance is already running — opening its window and exiting")
-		_ = openBrowser("http://127.0.0.1:17890")
+		// The launcher starts vpn5g.exe with VPN5G_NO_BROWSER=1; a
+		// second copy must not flash a browser tab before exiting.
+		if os.Getenv("VPN5G_NO_BROWSER") == "" {
+			_ = openBrowser("http://127.0.0.1:17890")
+		}
 		return
 	}
 
