@@ -97,7 +97,7 @@ DWORD HttpStatus(const wchar_t* method, const wchar_t* path, DWORD timeoutMs) {
         DWORD len = sizeof(status);
         WinHttpQueryHeaders(req,
                             WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                            WINHTTP_NO_HEADER_NAME, &status, &len,
+                            NULL, &status, &len,  // WINHTTP_NO_HEADER_NAME (NULL)
                             WINHTTP_NO_HEADER_INDEX);
       }
       WinHttpCloseHandle(req);
