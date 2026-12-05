@@ -68,7 +68,7 @@ jobs:
           rc.exe /fo launcher\vpn5g-ui.res launcher\vpn5g-ui.rc
           $sdk = Get-ChildItem packages\Microsoft.Web.WebView2* | Select-Object -First 1
           if (-not $sdk) { throw "WebView2 SDK not found under packages/" }
-          cl.exe /nologo /EHsc /O2 /DUNICODE /D_UNICODE /I "$($sdk.FullName)\build\native\include" launcher\vpn5g-ui.cpp launcher\vpn5g-ui.res /link /SUBSYSTEM:WINDOWS /OUT:vpn5g-ui.exe "$($sdk.FullName)\build\native\x64\WebView2LoaderStatic.lib" user32.lib gdi32.lib shell32.lib winhttp.lib
+          cl.exe /nologo /EHsc /O2 /DUNICODE /D_UNICODE /I "$($sdk.FullName)\build\native\include" launcher\vpn5g-ui.cpp launcher\vpn5g-ui.res /link /SUBSYSTEM:WINDOWS /OUT:vpn5g-ui.exe "$($sdk.FullName)\build\native\x64\WebView2LoaderStatic.lib" user32.lib gdi32.lib shell32.lib winhttp.lib advapi32.lib
           Get-ChildItem vpn5g-ui.exe
 
       - name: Upload launcher artifact
