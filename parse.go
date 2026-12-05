@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha1"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,7 +32,7 @@ func parseLink(raw string) (*ServerEntry, error) {
 			ID:       entryID(raw),
 			Protocol: strings.ToLower(u.Scheme),
 			Country:  countryFromRemark(remark),
-			Name:     displayName(remark, host),
+			Name:     neutralName(raw),
 			URI:      raw,
 			Host:     host,
 			Port:     port,
@@ -48,7 +49,7 @@ func parseLink(raw string) (*ServerEntry, error) {
 			ID:       entryID(raw),
 			Protocol: "vmess",
 			Country:  countryFromRemark(vm.Ps),
-			Name:     displayName(vm.Ps, vm.Add),
+			Name:     neutralName(raw),
 			URI:      raw,
 			Host:     vm.Add,
 			Port:     vm.PortNum(),
@@ -64,7 +65,7 @@ func parseLink(raw string) (*ServerEntry, error) {
 			ID:       entryID(raw),
 			Protocol: "ss",
 			Country:  countryFromRemark(remark),
-			Name:     displayName(remark, host),
+			Name:     neutralName(raw),
 			URI:      raw,
 			Host:     host,
 			Port:     port,
@@ -73,12 +74,25 @@ func parseLink(raw string) (*ServerEntry, error) {
 	return nil, fmt.Errorf("unsupported scheme %q", u.Scheme)
 }
 
-func displayName(remark, host string) string {
-	remark = strings.TrimSpace(remark)
-	if remark != "" {
-		return remark
+// neutralName is the only display name a config may ever show: one of
+// "Telegram : VPN5G_IRBOT" / "تلگرام | VPN5G_IRBOT", picked
+// deterministically per config — a hash of the URI without its fragment —
+// so the same server keeps the same label across refreshes while the
+// pool shows a mix of both forms. Source remarks carry third-party
+// channel/source names (@handles, e.g. "NL NL | @Raydikalx | C59792");
+// only the bot's own name may appear. The remark is still used for
+// country derivation (countryFromRemark) and the URI is stored untouched,
+// so the connection itself never changes.
+func neutralName(uri string) string {
+	// The label must not depend on the source remark in the fragment.
+	if i := strings.Index(uri, "#"); i >= 0 {
+		uri = uri[:i]
 	}
-	return host
+	sum := sha1.Sum([]byte(uri))
+	if sum[0]%2 == 0 {
+		return "Telegram : VPN5G_IRBOT"
+	}
+	return "تلگرام | VPN5G_IRBOT"
 }
 
 // vmessJSON is the decoded vmess:// payload. Port/Aid may be string or number.
