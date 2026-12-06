@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	appVersion     = "v2.2.0"
+	appVersion     = "v2.2.1"
 	proxyPort      = 10809
 	uiPort         = 17890
 	sessionMinutes = 30
