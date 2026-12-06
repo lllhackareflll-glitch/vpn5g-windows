@@ -15,8 +15,10 @@ import (
 )
 
 const (
-	liveConfigsURL = "https://taha97kh-vpn5g-app.static.hf.space/live_configs.json"
-	subTxtURL      = "https://taha97kh-vpn5g-app.static.hf.space/sub.txt"
+	// The app's own curated lists live on Supabase (the Hugging Face
+	// Space that used to host them was disabled 2026-12-03).
+	liveConfigsURL = "https://atvcpfnnmwguhjvhbbfj.supabase.co/storage/v1/object/public/vpn5g-config/live_configs.json"
+	subTxtURL      = "https://atvcpfnnmwguhjvhbbfj.supabase.co/storage/v1/object/public/vpn5g-config/sub.txt"
 	freeV2rayURL   = "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/verified/configs.txt"
 	barryFarURL    = "https://raw.githubusercontent.com/barry-far/V2ray-Config/main/All_Configs_Sub.txt"
 	appConfigURL   = "https://atvcpfnnmwguhjvhbbfj.supabase.co/storage/v1/object/public/vpn5g-config/app_config.json"
@@ -27,6 +29,27 @@ const (
 	pingWorkers        = 32
 	refreshInterval    = 5 * time.Minute
 )
+
+// builtInExtraSources: worldwide public subscription sources, verified
+// live 2026-12-07. Built in so the app has them even before its first
+// remote-config fetch (they are also in app_config.json config_sources).
+// Every entry is fetched with the same 300-line sample cap as the other
+// GitHub sources; parseLink neutralises every config name.
+var builtInExtraSources = []string{
+	"https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/v2ray-base64.txt",
+	"https://raw.githubusercontent.com/miladtahanian/V2RayScrapeByCountry/main/output_configs/Vless.txt",
+	"https://raw.githubusercontent.com/miladtahanian/V2RayScrapeByCountry/main/output_configs/Trojan.txt",
+	"https://raw.githubusercontent.com/miladtahanian/V2RayScrapeByCountry/main/output_configs/Vmess.txt",
+	"https://raw.githubusercontent.com/miladtahanian/V2RayScrapeByCountry/main/output_configs/ShadowSocks.txt",
+	"https://raw.githubusercontent.com/MohammadBahemmat/V2ray-Collector/main/all_servers.txt",
+	"https://raw.githubusercontent.com/MohammadBahemmat/V2ray-Collector/main/servers/vless_servers.txt",
+	"https://raw.githubusercontent.com/MohammadBahemmat/V2ray-Collector/main/servers/vmess_servers.txt",
+	"https://raw.githubusercontent.com/MohammadBahemmat/V2ray-Collector/main/servers/trojan_servers.txt",
+	"https://raw.githubusercontent.com/MohammadBahemmat/V2ray-Collector/main/servers/ss_servers.txt",
+	"https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/reality.txt",
+	"https://raw.githubusercontent.com/mahdibland/ShadowsocksAggregator/master/Eternity.txt",
+	"https://raw.githubusercontent.com/free18/v2ray/main/v.txt",
+}
 
 var httpClient = &http.Client{Timeout: 20 * time.Second}
 
@@ -109,8 +132,9 @@ func (s *serverStore) refresh() {
 		add(e)
 	}
 
-	// Sources 2-4 + any extra sources from app_config.json.
+	// Sources 2+ : built-in subscriptions, then any extra sources from app_config.json.
 	urls := []string{subTxtURL, freeV2rayURL, barryFarURL}
+	urls = append(urls, builtInExtraSources...)
 	urls = append(urls, fetchExtraSources()...)
 	for _, u := range urls {
 		maxSample := maxSamplePerGitHub
@@ -182,7 +206,7 @@ func fetchLiveConfigs() []*ServerEntry {
 }
 
 // fetchExtraSources reads app_config.json's `config_sources` field when
-// present. The file currently 404s; that is treated as "no extra sources".
+// present. An unreachable file is treated as "no extra sources".
 func fetchExtraSources() []string {
 	resp, err := httpClient.Get(appConfigURL)
 	if err != nil {
