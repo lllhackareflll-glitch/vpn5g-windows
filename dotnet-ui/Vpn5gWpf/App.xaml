@@ -145,7 +145,7 @@
         <Setter Property="Template">
           <Setter.Value>
             <ControlTemplate TargetType="Button">
-              <Border Background="{TemplateBinding Background}" CornerRadius="8" Padding="8,4" RenderTransformOrigin="0.5,0.5">
+              <Border x:Name="Body" Background="{TemplateBinding Background}" CornerRadius="8" Padding="8,4" RenderTransformOrigin="0.5,0.5">
                 <Border.RenderTransform><ScaleTransform ScaleX="1" ScaleY="1"/></Border.RenderTransform>
                 <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
               </Border>
@@ -154,10 +154,10 @@
                   <Trigger.EnterActions>
                     <BeginStoryboard>
                       <Storyboard>
-                        <DoubleAnimation Storyboard.TargetProperty="RenderTransform.ScaleX" To="1.06" Duration="0:0:0.15">
+                        <DoubleAnimation Storyboard.TargetName="Body" Storyboard.TargetProperty="RenderTransform.ScaleX" To="1.06" Duration="0:0:0.15">
                           <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
                         </DoubleAnimation>
-                        <DoubleAnimation Storyboard.TargetProperty="RenderTransform.ScaleY" To="1.06" Duration="0:0:0.15">
+                        <DoubleAnimation Storyboard.TargetName="Body" Storyboard.TargetProperty="RenderTransform.ScaleY" To="1.06" Duration="0:0:0.15">
                           <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
                         </DoubleAnimation>
                       </Storyboard>
@@ -166,8 +166,8 @@
                   <Trigger.ExitActions>
                     <BeginStoryboard>
                       <Storyboard>
-                        <DoubleAnimation Storyboard.TargetProperty="RenderTransform.ScaleX" To="1" Duration="0:0:0.18"/>
-                        <DoubleAnimation Storyboard.TargetProperty="RenderTransform.ScaleY" To="1" Duration="0:0:0.18"/>
+                        <DoubleAnimation Storyboard.TargetName="Body" Storyboard.TargetProperty="RenderTransform.ScaleX" To="1" Duration="0:0:0.18"/>
+                        <DoubleAnimation Storyboard.TargetName="Body" Storyboard.TargetProperty="RenderTransform.ScaleY" To="1" Duration="0:0:0.18"/>
                       </Storyboard>
                     </BeginStoryboard>
                   </Trigger.ExitActions>
@@ -202,7 +202,7 @@
         <Setter Property="Template">
           <Setter.Value>
             <ControlTemplate TargetType="TabItem">
-              <Grid RenderTransformOrigin="0.5,0.5">
+              <Grid x:Name="TabRoot" RenderTransformOrigin="0.5,0.5">
                 <Grid.RenderTransform><ScaleTransform ScaleX="1" ScaleY="1"/></Grid.RenderTransform>
                 <Border x:Name="TabBg" Background="Transparent" CornerRadius="10" Margin="2" Padding="12,8">
                   <ContentPresenter ContentSource="Header" HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -219,10 +219,10 @@
                   <Trigger.EnterActions>
                     <BeginStoryboard>
                       <Storyboard>
-                        <DoubleAnimation Storyboard.TargetProperty="RenderTransform.ScaleX" To="1.05" Duration="0:0:0.15">
+                        <DoubleAnimation Storyboard.TargetName="TabRoot" Storyboard.TargetProperty="RenderTransform.ScaleX" To="1.05" Duration="0:0:0.15">
                           <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
                         </DoubleAnimation>
-                        <DoubleAnimation Storyboard.TargetProperty="RenderTransform.ScaleY" To="1.05" Duration="0:0:0.15">
+                        <DoubleAnimation Storyboard.TargetName="TabRoot" Storyboard.TargetProperty="RenderTransform.ScaleY" To="1.05" Duration="0:0:0.15">
                           <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
                         </DoubleAnimation>
                       </Storyboard>
@@ -231,8 +231,8 @@
                   <Trigger.ExitActions>
                     <BeginStoryboard>
                       <Storyboard>
-                        <DoubleAnimation Storyboard.TargetProperty="RenderTransform.ScaleX" To="1" Duration="0:0:0.18"/>
-                        <DoubleAnimation Storyboard.TargetProperty="RenderTransform.ScaleY" To="1" Duration="0:0:0.18"/>
+                        <DoubleAnimation Storyboard.TargetName="TabRoot" Storyboard.TargetProperty="RenderTransform.ScaleX" To="1" Duration="0:0:0.18"/>
+                        <DoubleAnimation Storyboard.TargetName="TabRoot" Storyboard.TargetProperty="RenderTransform.ScaleY" To="1" Duration="0:0:0.18"/>
                       </Storyboard>
                     </BeginStoryboard>
                   </Trigger.ExitActions>
@@ -434,7 +434,7 @@
         <Setter Property="Template">
           <Setter.Value>
             <ControlTemplate TargetType="Button">
-              <Grid RenderTransformOrigin="0.5,0.5">
+              <Grid x:Name="PowerRoot" RenderTransformOrigin="0.5,0.5">
                 <Grid.RenderTransform><ScaleTransform ScaleX="1" ScaleY="1"/></Grid.RenderTransform>
                 <Ellipse x:Name="Disc" Fill="{TemplateBinding Background}" Stroke="#FFFFFF" StrokeThickness="2" Margin="10">
                   <Ellipse.Effect>
@@ -448,10 +448,10 @@
                   <Trigger.EnterActions>
                     <BeginStoryboard>
                       <Storyboard>
-                        <DoubleAnimation Storyboard.TargetProperty="RenderTransform.ScaleX" To="1.05" Duration="0:0:0.15">
+                        <DoubleAnimation Storyboard.TargetName="PowerRoot" Storyboard.TargetProperty="RenderTransform.ScaleX" To="1.05" Duration="0:0:0.15">
                           <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
                         </DoubleAnimation>
-                        <DoubleAnimation Storyboard.TargetProperty="RenderTransform.ScaleY" To="1.05" Duration="0:0:0.15">
+                        <DoubleAnimation Storyboard.TargetName="PowerRoot" Storyboard.TargetProperty="RenderTransform.ScaleY" To="1.05" Duration="0:0:0.15">
                           <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
                         </DoubleAnimation>
                         <DoubleAnimation Storyboard.TargetName="DiscFx" Storyboard.TargetProperty="Opacity" To="0.9" Duration="0:0:0.15"/>
@@ -461,8 +461,8 @@
                   <Trigger.ExitActions>
                     <BeginStoryboard>
                       <Storyboard>
-                        <DoubleAnimation Storyboard.TargetProperty="RenderTransform.ScaleX" To="1" Duration="0:0:0.18"/>
-                        <DoubleAnimation Storyboard.TargetProperty="RenderTransform.ScaleY" To="1" Duration="0:0:0.18"/>
+                        <DoubleAnimation Storyboard.TargetName="PowerRoot" Storyboard.TargetProperty="RenderTransform.ScaleX" To="1" Duration="0:0:0.18"/>
+                        <DoubleAnimation Storyboard.TargetName="PowerRoot" Storyboard.TargetProperty="RenderTransform.ScaleY" To="1" Duration="0:0:0.18"/>
                         <DoubleAnimation Storyboard.TargetName="DiscFx" Storyboard.TargetProperty="Opacity" To="0.7" Duration="0:0:0.18"/>
                       </Storyboard>
                     </BeginStoryboard>
@@ -472,16 +472,16 @@
                   <Trigger.EnterActions>
                     <BeginStoryboard>
                       <Storyboard>
-                        <DoubleAnimation Storyboard.TargetProperty="RenderTransform.ScaleX" To="0.95" Duration="0:0:0.08"/>
-                        <DoubleAnimation Storyboard.TargetProperty="RenderTransform.ScaleY" To="0.95" Duration="0:0:0.08"/>
+                        <DoubleAnimation Storyboard.TargetName="PowerRoot" Storyboard.TargetProperty="RenderTransform.ScaleX" To="0.95" Duration="0:0:0.08"/>
+                        <DoubleAnimation Storyboard.TargetName="PowerRoot" Storyboard.TargetProperty="RenderTransform.ScaleY" To="0.95" Duration="0:0:0.08"/>
                       </Storyboard>
                     </BeginStoryboard>
                   </Trigger.EnterActions>
                   <Trigger.ExitActions>
                     <BeginStoryboard>
                       <Storyboard>
-                        <DoubleAnimation Storyboard.TargetProperty="RenderTransform.ScaleX" To="1" Duration="0:0:0.12"/>
-                        <DoubleAnimation Storyboard.TargetProperty="RenderTransform.ScaleY" To="1" Duration="0:0:0.12"/>
+                        <DoubleAnimation Storyboard.TargetName="PowerRoot" Storyboard.TargetProperty="RenderTransform.ScaleX" To="1" Duration="0:0:0.12"/>
+                        <DoubleAnimation Storyboard.TargetName="PowerRoot" Storyboard.TargetProperty="RenderTransform.ScaleY" To="1" Duration="0:0:0.12"/>
                       </Storyboard>
                     </BeginStoryboard>
                   </Trigger.ExitActions>
@@ -505,7 +505,7 @@
         <Setter Property="Template">
           <Setter.Value>
             <ControlTemplate TargetType="Button">
-              <Border Background="{TemplateBinding Background}" CornerRadius="8" Padding="6,3" RenderTransformOrigin="0.5,0.5">
+              <Border x:Name="Body" Background="{TemplateBinding Background}" CornerRadius="8" Padding="6,3" RenderTransformOrigin="0.5,0.5">
                 <Border.RenderTransform><ScaleTransform ScaleX="1" ScaleY="1"/></Border.RenderTransform>
                 <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
               </Border>
@@ -514,10 +514,10 @@
                   <Trigger.EnterActions>
                     <BeginStoryboard>
                       <Storyboard>
-                        <DoubleAnimation Storyboard.TargetProperty="RenderTransform.ScaleX" To="1.06" Duration="0:0:0.15">
+                        <DoubleAnimation Storyboard.TargetName="Body" Storyboard.TargetProperty="RenderTransform.ScaleX" To="1.06" Duration="0:0:0.15">
                           <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
                         </DoubleAnimation>
-                        <DoubleAnimation Storyboard.TargetProperty="RenderTransform.ScaleY" To="1.06" Duration="0:0:0.15">
+                        <DoubleAnimation Storyboard.TargetName="Body" Storyboard.TargetProperty="RenderTransform.ScaleY" To="1.06" Duration="0:0:0.15">
                           <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
                         </DoubleAnimation>
                       </Storyboard>
@@ -526,8 +526,8 @@
                   <Trigger.ExitActions>
                     <BeginStoryboard>
                       <Storyboard>
-                        <DoubleAnimation Storyboard.TargetProperty="RenderTransform.ScaleX" To="1" Duration="0:0:0.18"/>
-                        <DoubleAnimation Storyboard.TargetProperty="RenderTransform.ScaleY" To="1" Duration="0:0:0.18"/>
+                        <DoubleAnimation Storyboard.TargetName="Body" Storyboard.TargetProperty="RenderTransform.ScaleX" To="1" Duration="0:0:0.18"/>
+                        <DoubleAnimation Storyboard.TargetName="Body" Storyboard.TargetProperty="RenderTransform.ScaleY" To="1" Duration="0:0:0.18"/>
                       </Storyboard>
                     </BeginStoryboard>
                   </Trigger.ExitActions>
