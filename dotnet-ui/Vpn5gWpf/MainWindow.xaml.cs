@@ -305,7 +305,7 @@ public partial class MainWindow : Window
                 engine.Exited += (s, _) =>
                 {
                     if (s is Process p && p.ExitCode == 0 && _engineOwned && _engineReady && !_quitting)
-                        Dispatcher.Invoke(() => Application.Current?.Shutdown());
+                        Dispatcher.Invoke(() => System.Windows.Application.Current?.Shutdown());
                 };
             }
         }
