@@ -10,8 +10,27 @@ permissions:
   contents: read
 
 jobs:
+  dotnet:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Publish WPF app (self-contained single-file, win-x64)
+        run: dotnet publish dotnet-ui/Vpn5gWpf/Vpn5gWpf.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -o wpf-out
+
+      - name: Upload WPF artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vpn5g-wpf
+          path: wpf-out/Vpn5gWpf.exe
+
   build:
-    needs: launcher
+    needs: dotnet
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -33,49 +52,20 @@ jobs:
           unzip -o Xray-windows-64.zip xray.exe
           ls -l xray.exe
 
-      - name: Download launcher artifact
+      - name: Download WPF artifact
         uses: actions/download-artifact@v4
         with:
-          name: vpn5g-ui
+          name: vpn5g-wpf
+          path: wpf-out
 
       - name: Package VPN5G-Windows.zip
-        run: zip -j VPN5G-Windows.zip vpn5g.exe xray.exe vpn5g-ui.exe README.md README-FA.md
+        run: zip -j VPN5G-Windows.zip vpn5g.exe xray.exe wpf-out/Vpn5gWpf.exe README.md README-FA.md
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: VPN5G-Windows
           path: VPN5G-Windows.zip
-
-  launcher:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up MSVC
-        uses: ilammy/msvc-dev-cmd@v1
-
-      - name: Install NuGet
-        run: choco install nuget.commandline -y
-
-      - name: Install WebView2 SDK
-        run: nuget install Microsoft.Web.WebView2 -OutputDirectory packages
-
-      - name: Build vpn5g-ui.exe
-        shell: pwsh
-        run: |
-          Copy-Item icon.ico launcher\icon.ico
-          rc.exe /fo launcher\vpn5g-ui.res launcher\vpn5g-ui.rc
-          $sdk = Get-ChildItem packages\Microsoft.Web.WebView2* | Select-Object -First 1
-          if (-not $sdk) { throw "WebView2 SDK not found under packages/" }
-          cl.exe /nologo /EHsc /O2 /DUNICODE /D_UNICODE /I "$($sdk.FullName)\build\native\include" launcher\vpn5g-ui.cpp launcher\vpn5g-ui.res /link /SUBSYSTEM:WINDOWS /OUT:vpn5g-ui.exe "$($sdk.FullName)\build\native\x64\WebView2LoaderStatic.lib" user32.lib gdi32.lib shell32.lib winhttp.lib advapi32.lib
-          Get-ChildItem vpn5g-ui.exe
-
-      - name: Upload launcher artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: vpn5g-ui
-          path: vpn5g-ui.exe
 
   installer:
     needs: build
@@ -105,15 +95,6 @@ jobs:
           Expand-Archive -Path VPN5G-Windows.zip -DestinationPath installer/staging -Force
           Get-ChildItem installer/staging
 
-      - name: Download WebView2 standalone installer
-        shell: pwsh
-        run: |
-          # Full offline installer (~281 MB): the runtime is installed
-          # from this file at setup time, with no download on the user PC.
-          Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/?linkid=2124701" -OutFile "installer\MicrosoftEdgeWebView2RuntimeInstallerX64.exe"
-          if (-not (Test-Path "installer\MicrosoftEdgeWebView2RuntimeInstallerX64.exe")) { throw "WebView2 standalone installer download failed" }
-          "WebView2 standalone installer: $((Get-Item "installer\MicrosoftEdgeWebView2RuntimeInstallerX64.exe").Length) bytes"
-
       - name: Install Inno Setup
         run: choco install innosetup -y
 
@@ -142,30 +123,22 @@ jobs:
         run: |
           Start-Process -FilePath ".\TAHA VPN 5G Setup.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
           $appDir = Join-Path $env:LOCALAPPDATA "Programs\TAHA VPN 5G"
-          foreach ($f in @("vpn5g.exe", "xray.exe", "vpn5g-ui.exe", "nmhost.exe", "com.taha97kh.vpn5g.json")) {
+          foreach ($f in @("vpn5g.exe", "xray.exe", "Vpn5gWpf.exe", "nmhost.exe", "com.taha97kh.vpn5g.json")) {
             if (-not (Test-Path (Join-Path $appDir $f))) { throw "$f missing after install in $appDir" }
           }
           $reg = Get-ItemProperty -Path "HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.taha97kh.vpn5g" -ErrorAction Stop
           Write-Host "NM host registered at: $($reg.'(default)')"
           Write-Host "Silent install OK: files + NM host manifest + registry key present."
 
-      - name: Ensure WebView2 runtime
-        shell: pwsh
-        run: |
-          $loader = Join-Path $env:SystemRoot "System32\WebView2Loader.dll"
-          if (Test-Path $loader) { Write-Host "WebView2 runtime present."; exit 0 }
-          Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile "$env:TEMP\MicrosoftEdgeWebView2Setup.exe"
-          Start-Process -FilePath "$env:TEMP\MicrosoftEdgeWebView2Setup.exe" -ArgumentList "/silent","/install" -Wait
-
-      - name: Run app via the launcher, check UI + NM host, then silent uninstall
+      - name: Run WPF app, check UI + NM host, then silent uninstall
         shell: pwsh
         run: |
           $appDir = Join-Path $env:LOCALAPPDATA "Programs\TAHA VPN 5G"
-          # The launcher sets VPN5G_NO_BROWSER for the child itself, so
-          # no browser may open on this path; NO_MSGBOX keeps a missing
-          # WebView2 runtime from blocking the run with a dialog.
-          $env:VPN5G_UI_NO_MSGBOX = "1"
-          $ui = Start-Process -FilePath (Join-Path $appDir "vpn5g-ui.exe") -PassThru
+          # The WPF app starts the engine itself (VPN5G_NO_BROWSER=1 +
+          # VPN5G_NO_TRAY=1) and shows a native window — no WebView2,
+          # no browser. The engine's local API answering HTTP 200 is
+          # the liveness check, same as before.
+          $ui = Start-Process -FilePath (Join-Path $appDir "Vpn5gWpf.exe") -PassThru
           try {
             $ok = $false
             for ($i = 0; $i -lt 30; $i++) {
@@ -174,10 +147,10 @@ jobs:
                 if ($r.StatusCode -eq 200) { $ok = $true; break }
               } catch { Start-Sleep -Seconds 1 }
             }
-            if (-not $ok) { throw "UI did not respond with HTTP 200 via the launcher" }
-            if ($ui.HasExited) { throw "vpn5g-ui.exe exited unexpectedly" }
-            if (-not (Get-Process vpn5g -ErrorAction SilentlyContinue)) { throw "vpn5g.exe is not running as the launcher's child" }
-            Write-Host "App runs after install: launcher + UI answer HTTP 200."
+            if (-not $ok) { throw "UI did not respond with HTTP 200 via the WPF app" }
+            if ($ui.HasExited) { throw "Vpn5gWpf.exe exited unexpectedly" }
+            if (-not (Get-Process vpn5g -ErrorAction SilentlyContinue)) { throw "vpn5g.exe is not running as the WPF app's child" }
+            Write-Host "App runs after install: WPF window + engine API answer HTTP 200."
 
             # Native Messaging host: one framed {"type":"ping"} on stdin,
             # one framed reply on stdout; it must report app_running=true.
@@ -225,7 +198,7 @@ jobs:
             }
             Start-Sleep -Seconds 5
             $ui.Refresh()
-            if ($ui -and -not $ui.HasExited) { throw "vpn5g-ui.exe still running after uninstall" }
+            if ($ui -and -not $ui.HasExited) { throw "Vpn5gWpf.exe still running after uninstall" }
             if (Get-Process vpn5g -ErrorAction SilentlyContinue) { throw "vpn5g.exe still running after uninstall" }
             if (Test-Path $appDir) { throw "install dir still present after uninstall" }
             if (Test-Path "HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.taha97kh.vpn5g") { throw "NM host registry key still present after uninstall" }
@@ -240,14 +213,6 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: VPN5G-Windows
-
-      - name: Ensure WebView2 runtime
-        shell: pwsh
-        run: |
-          $loader = Join-Path $env:SystemRoot "System32\WebView2Loader.dll"
-          if (Test-Path $loader) { Write-Host "WebView2 runtime present."; exit 0 }
-          Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile "$env:TEMP\MicrosoftEdgeWebView2Setup.exe"
-          Start-Process -FilePath "$env:TEMP\MicrosoftEdgeWebView2Setup.exe" -ArgumentList "/silent","/install" -Wait
 
       - name: Extract
         run: Expand-Archive -Path VPN5G-Windows.zip -DestinationPath app -Force
@@ -275,12 +240,11 @@ jobs:
             if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
           }
 
-      - name: Run the launcher and check the UI answers HTTP 200
+      - name: Run the WPF app and check the UI answers HTTP 200
         shell: pwsh
         run: |
-          if (-not (Test-Path ".\app\vpn5g-ui.exe")) { throw "vpn5g-ui.exe missing from VPN5G-Windows.zip" }
-          $env:VPN5G_UI_NO_MSGBOX = "1"
-          $ui = Start-Process -FilePath ".\app\vpn5g-ui.exe" -PassThru
+          if (-not (Test-Path ".\app\Vpn5gWpf.exe")) { throw "Vpn5gWpf.exe missing from VPN5G-Windows.zip" }
+          $ui = Start-Process -FilePath ".\app\Vpn5gWpf.exe" -PassThru
           try {
             $ok = $false
             for ($i = 0; $i -lt 30; $i++) {
@@ -289,18 +253,18 @@ jobs:
                 if ($r.StatusCode -eq 200) { $ok = $true; break }
               } catch { Start-Sleep -Seconds 1 }
             }
-            if (-not $ok) { throw "UI did not respond with HTTP 200 via the launcher" }
-            if ($ui.HasExited) { throw "vpn5g-ui.exe exited unexpectedly" }
-            if (-not (Get-Process vpn5g -ErrorAction SilentlyContinue)) { throw "vpn5g.exe is not running as the launcher's child" }
+            if (-not $ok) { throw "UI did not respond with HTTP 200 via the WPF app" }
+            if ($ui.HasExited) { throw "Vpn5gWpf.exe exited unexpectedly" }
+            if (-not (Get-Process vpn5g -ErrorAction SilentlyContinue)) { throw "vpn5g.exe is not running as the WPF app's child" }
             $s = Invoke-WebRequest -Uri http://127.0.0.1:17890/api/stats -UseBasicParsing -TimeoutSec 5
             if ($s.StatusCode -ne 200) { throw "/api/stats did not answer HTTP 200" }
-            Write-Host "Launcher smoke test passed: UI + /api/stats reachable, both processes running."
+            Write-Host "WPF smoke test passed: UI + /api/stats reachable, both processes running."
           } finally {
-            # Quitting via /api/quit must stop the app AND the launcher.
+            # Quitting via /api/quit must stop the app AND the WPF window.
             try { Invoke-WebRequest -Uri http://127.0.0.1:17890/api/quit -Method Post -UseBasicParsing -TimeoutSec 5 | Out-Null } catch {}
             Start-Sleep -Seconds 5
             $ui.Refresh()
-            if (-not $ui.HasExited) { throw "vpn5g-ui.exe still running after /api/quit" }
+            if (-not $ui.HasExited) { throw "Vpn5gWpf.exe still running after /api/quit" }
             if (Get-Process vpn5g -ErrorAction SilentlyContinue) { throw "vpn5g.exe still running after /api/quit" }
-            Write-Host "Launcher quit OK: both processes stopped."
+            Write-Host "WPF quit OK: both processes stopped."
           }
