@@ -10,6 +10,45 @@ permissions:
   contents: read
 
 jobs:
+  window-probe:
+    # Decisive probe for the run #14 smoke-test crash (DllNotFoundException
+    # in SetWindowLongPtrWndProc when the WPF window is created): can ANY
+    # WPF window be created and message-pumped on this runner, or is the
+    # session headless? Runs in a CHILD pwsh so a crash cannot kill the
+    # step's shell. Informational only — this job never fails the run.
+    runs-on: windows-latest
+    steps:
+      - name: Probe whether a WPF window can be shown on this runner
+        shell: pwsh
+        run: |
+          $probe = @'
+          $rs = [runspacefactory]::CreateRunspace()
+          $rs.ApartmentState = 'STA'
+          $rs.Open()
+          $ps = [powershell]::Create()
+          $ps.Runspace = $rs
+          $ps.AddScript({
+            Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+            $app = New-Object System.Windows.Application
+            $w = New-Object System.Windows.Window
+            $w.Title = 'probe'; $w.Width = 200; $w.Height = 100
+            $t = New-Object System.Windows.Threading.DispatcherTimer
+            $t.Interval = [TimeSpan]::FromSeconds(3)
+            $t.Add_Tick({ $t.Stop(); $w.Close() })
+            $t.Start()
+            $app.Run($w) | Out-Null
+            'WPF window probe OK: window created, messages pumped, closed cleanly.'
+          })
+          $out = $ps.Invoke()
+          $out | Write-Output
+          if ($ps.HadErrors) { exit 1 }
+          '@
+          $probeFile = Join-Path $env:TEMP "wpf-probe.ps1"
+          Set-Content -Path $probeFile -Value $probe -Encoding UTF8
+          $p = Start-Process -FilePath "pwsh" -ArgumentList "-NoProfile","-File",$probeFile -Wait -PassThru
+          Write-Host "WPF window probe exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { Write-Host "CONCLUSION: this runner session CANNOT host a WPF window (probe crashed) — the v2.3.0 smoke-test failure is environmental, not an app bug." } else { Write-Host "CONCLUSION: WPF windows WORK on this runner — the v2.3.0 smoke-test crash is in the app itself." }
+
   dotnet:
     runs-on: windows-latest
     steps:
@@ -121,8 +160,13 @@ jobs:
       - name: Silent install
         shell: pwsh
         run: |
-          $proc = Start-Process -FilePath ".\TAHA VPN 5G Setup.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -PassThru
-          if (-not $proc.WaitForExit(300000)) { throw "Silent install timed out after 5 min (installer still running)" }
+          $installLog = Join-Path $env:TEMP "vpn5g-install.log"
+          $proc = Start-Process -FilePath ".\TAHA VPN 5G Setup.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/LOG=$installLog" -PassThru
+          if (-not $proc.WaitForExit(300000)) {
+            Write-Host "--- Inno Setup install log (last 60 lines) ---"
+            if (Test-Path $installLog) { Get-Content $installLog -Tail 60 | Write-Host } else { Write-Host "No install log was written." }
+            throw "Silent install timed out after 5 min (installer still running)"
+          }
           if ($proc.ExitCode -ne 0) { throw "Silent install failed with exit code $($proc.ExitCode)" }
           $appDir = Join-Path $env:LOCALAPPDATA "Programs\TAHA VPN 5G"
           foreach ($f in @("vpn5g.exe", "xray.exe", "Vpn5gWpf.exe", "nmhost.exe", "com.taha97kh.vpn5g.json")) {
