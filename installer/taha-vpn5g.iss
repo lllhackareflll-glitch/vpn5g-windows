@@ -1,11 +1,19 @@
-﻿; TAHA VPN 5G — Windows installer (Inno Setup 6, Persian).
+﻿; TAHA VPN 5G — Windows installer (Inno Setup 6, Persian + English).
 ;
 ; Built by CI (see .github/workflows/build-windows.yml, job "installer"):
 ;   1. the "build" job produces VPN5G-Windows.zip (vpn5g.exe + xray.exe +
-;      vpn5g-ui.exe + README-FA.md);
-;   2. the "installer" job builds nmhost.exe and stages everything under
+;      Vpn5gWpf.exe + README-FA.md);
+;   2. the "dotnet" job builds the native WPF app (Vpn5gWpf.exe,
+;      self-contained single-file, no .NET runtime needed on the PC);
+;   3. the "installer" job builds nmhost.exe and stages everything under
 ;      installer/staging/;
-;   3. ISCC compiles this script into "TAHA VPN 5G Setup.exe".
+;   4. ISCC compiles this script into "TAHA VPN 5G Setup.exe".
+;
+; v2.3.0: the UI is the native .NET WPF app (Vpn5gWpf.exe) — no WebView2,
+; no browser, nothing extra to install. The old C++ launcher
+; (launcher/vpn5g-ui.cpp) stays in the repo for history but is NOT
+; shipped anymore. The Go engine (vpn5g.exe + xray.exe) is unchanged
+; and is started by the WPF app as a child process.
 ;
 ; Install is per-user (PrivilegesRequired=lowest, no admin / no UAC):
 ; files go to %LOCALAPPDATA%\Programs\TAHA VPN 5G, shortcuts to the
@@ -14,25 +22,20 @@
 ; (POST /api/quit, then taskkill as a fallback) so no tunnel is left
 ; behind, and removes the Native Messaging registration.
 ;
-; WebView2: the installer bundles the Microsoft Edge WebView2 Evergreen
-; STANDALONE installer (MicrosoftEdgeWebView2RuntimeInstallerX64.exe,
-; ~281 MB, downloaded by CI before ISCC — see the "installer" job in
-; build-windows.yml) and installs the runtime SILENTLY from that file
-; when the PC does not have it — no download happens on the user's PC,
-; so the app just works and the user never sees the launcher's
-; "WebView2 is missing" dialog. The install is deliberately
-; failure-tolerant: if the runtime install fails, the app install still
-; succeeds and the launcher shows its usual message on first run
-; instead. For a local ISCC run, place the standalone installer next
-; to this script first.
+; Wizard page order: language selection dialog (startup) -> Welcome ->
+; Guide page (read-only guide + must-tick checkbox) -> Install location
+; -> Ready to Install -> Installing -> Finish. A footer with the website
+; and Telegram-bot links (with icons) is shown on EVERY wizard page.
 ;
 ; The Native Messaging host manifest (com.taha97kh.vpn5g.json) is written
 ; by the Pascal code below at install time because it must contain the
 ; ABSOLUTE path of nmhost.exe. Its allowed_origins lists the extension's
 ; fixed id (derived from the extension's public key in manifest.json);
 ; if the extension key ever changes, ExtensionID here must change too.
+;
+; This file must stay UTF-8 with BOM so the Persian text survives.
 
-#define AppVersion "2.2.3"
+#define AppVersion "2.3.0"
 #define AppName "TAHA VPN 5G"
 #define ExtensionID "piknplkcmlhcmpngpjobbcflldoeailb"
 
@@ -59,7 +62,7 @@ MinVersion=10.0
 OutputDir=output
 OutputBaseFilename=TAHA VPN 5G Setup
 SetupIconFile=..\icon.ico
-UninstallDisplayIcon={app}\vpn5g-ui.exe
+UninstallDisplayIcon={app}\Vpn5gWpf.exe
 WizardStyle=modern
 Compression=lzma2
 SolidCompression=yes
@@ -78,62 +81,107 @@ VersionInfoDescription=TAHA VPN 5G — نصب‌کننده ویندوز
 VersionInfoProductName={#AppName}
 
 [Languages]
-; Inno Setup ships no Persian language file, so the wizard uses the
-; English base and the [Messages] section below overrides the visible
-; strings in Persian. (Do NOT point at Languages\Persian.isl — it does
-; not exist in Inno Setup 6 and the compile fails.)
+; Persian first, so it is the default when no locale matches.
+; Inno Setup ships no Persian language file; the Farsi.isl below comes
+; from the Inno Setup "Unofficial" translations (translated by Peyman
+; Mohammadi, Inno Setup 6.5.0+) and is kept in this repo at
+; installer/Languages/Persian.isl (attribution header kept).
+Name: "fa"; MessagesFile: "Languages\Persian.isl"
 Name: "en"; MessagesFile: "compiler:Default.isl"
 
-; Persian wizard strings (this file must stay UTF-8 with BOM).
+; Wizard strings. The fa. entries are the Persian overrides, the en.
+; entries the English ones (the unprefixed compiler defaults are not
+; used for these keys, so both languages are spelled out here).
 [Messages]
-SetupAppTitle=نصب — %1
-SetupWindowTitle=نصب — %1
-UninstallAppTitle=حذف — %1
-UninstallWindowTitle=حذف — %1
-WelcomeLabel1=به جادوگر نصب [name] خوش آمدید
-WelcomeLabel2=[name] فیلترشکن سریع و امن شماست؛ با یک کلیک به سریع‌ترین سرور وصل می‌شوید. برنامه در پنجره‌ی خودش باز می‌شود و نیازی به مرورگر ندارد.%n%nتوصیه می‌شود پیش از ادامه، همه‌ی برنامه‌های دیگر را ببندید.
-ClickNext=برای ادامه «بعدی» را بزنید؛ برای بازگشت «بازگشت» را بزنید.
-ClickInstall=برای ادامه‌ی نصب «نصب» را بزنید؛ برای بازبینی یا تغییر تنظیمات «بازگشت» را بزنید.
-ClickFinish=برای خروج از نصب «پایان» را بزنید.
-FinishedHeadingLabel=تکمیل جادوگر نصب [name]
-FinishedLabel=نصب [name] روی رایانه‌ی شما کامل شد.%n%nکانال: @VPNCRACKNET — ربات: @VPN5G_IRBot%nسازنده: Aref Kh%n%nبرای شروع، روی آیکون برنامه در دسکتاپ یا منوی شروع کلیک کنید؛ برنامه در پنجره‌ی خودش باز می‌شود.
-SelectDirTitle=انتخاب محل نصب
-SelectDirLabel3=برنامه‌ی [name] در پوشه‌ی زیر نصب می‌شود؛ نصب فقط برای همین کاربر است و نیازی به دسترسی مدیر (ادمین) ندارد.%n%nبرای ادامه «بعدی» را بزنید؛ برای انتخاب پوشه‌ای دیگر «مرور» را بزنید.
-SelectDirBrowseLabel=برای ادامه «بعدی» را بزنید. برای انتخاب پوشه‌ای دیگر «مرور» را بزنید.
-DiskSpaceMBLabel=حداقل [mb] مگابایت فضای خالی لازم است.
-ReadyLabel1=آماده‌ی نصب%n%nبا زدن «نصب»، برنامه در پوشه‌ی انتخاب‌شده نصب می‌شود و میانبر آن در منوی شروع و روی دسکتاپ ساخته می‌شود.
-ButtonBack=بازگشت
-ButtonNext=بعدی
-ButtonInstall=نصب
-ButtonFinish=پایان
-ButtonCancel=لغو
-ButtonBrowse=مرور
-ButtonYes=بله
-ButtonNo=خیر
-ButtonOK=تأیید
-ConfirmUninstall=آیا مطمئن هستید که می‌خواهید %1 و همه‌ی اجزای آن را کاملاً حذف کنید؟
-UninstallStatusLabel=لطفاً صبر کنید تا برنامه‌ی حذف، %1 را از رایانه‌ی شما حذف کند.
-StatusExtractFiles=در حال استخراج فایل‌ها…
+fa.SetupAppTitle=نصب — %1
+en.SetupAppTitle=Setup — %1
+fa.SetupWindowTitle=نصب — %1
+en.SetupWindowTitle=Setup — %1
+fa.UninstallAppTitle=حذف — %1
+en.UninstallAppTitle=Uninstall — %1
+fa.UninstallWindowTitle=حذف — %1
+en.UninstallWindowTitle=Uninstall — %1
+fa.WelcomeLabel1=به جادوگر نصب [name] خوش آمدید
+en.WelcomeLabel1=Welcome to the [name] Setup Wizard
+fa.WelcomeLabel2=[name] فیلترشکن سریع و امن شماست؛ با یک کلیک به سریع‌ترین سرور وصل می‌شوید. برنامه در پنجره‌ی خودش باز می‌شود و نیازی به مرورگر ندارد.%n%nتوصیه می‌شود پیش از ادامه، همه‌ی برنامه‌های دیگر را ببندید.
+en.WelcomeLabel2=[name] is your fast and secure VPN; connect to the fastest server with one click. The app opens in its own window and needs no browser.%n%nIt is recommended that you close all other applications before continuing.
+fa.ClickNext=برای ادامه «بعدی» را بزنید؛ برای بازگشت «بازگشت» را بزنید.
+en.ClickNext=Click Next to continue, or Back to return to the previous page.
+fa.ClickInstall=برای ادامه‌ی نصب «نصب» را بزنید؛ برای بازبینی یا تغییر تنظیمات «بازگشت» را بزنید.
+en.ClickInstall=Click Install to continue with the installation, or click Back if you want to review or change any settings.
+fa.ClickFinish=برای خروج از نصب «پایان» را بزنید.
+en.ClickFinish=Click Finish to exit Setup.
+fa.FinishedHeadingLabel=تکمیل جادوگر نصب [name]
+en.FinishedHeadingLabel=Completing the [name] Setup Wizard
+fa.FinishedLabel=نصب [name] روی رایانه‌ی شما کامل شد.%n%nکانال: @VPNCRACKNET — ربات: @VPN5G_IRBot%nسازنده: Aref Kh%n%nبرای شروع، روی آیکون برنامه در دسکتاپ یا منوی شروع کلیک کنید؛ برنامه در پنجره‌ی خودش باز می‌شود.
+en.FinishedLabel=Setup has finished installing [name] on your computer.%n%nChannel: @VPNCRACKNET — Bot: @VPN5G_IRBot%nMade by: Aref Kh%n%nTo start, click the app icon on the Desktop or in the Start Menu; the app opens in its own window.
+fa.SelectDirTitle=انتخاب محل نصب
+en.SelectDirTitle=Select Destination Location
+fa.SelectDirLabel3=برنامه‌ی [name] در پوشه‌ی زیر نصب می‌شود؛ نصب فقط برای همین کاربر است و نیازی به دسترسی مدیر (ادمین) ندارد.%n%nبرای ادامه «بعدی» را بزنید؛ برای انتخاب پوشه‌ای دیگر «مرور» را بزنید.
+en.SelectDirLabel3=Setup will install [name] into the following folder. The install is per-user only and needs no administrator rights.%n%nTo continue, click Next. If you would like to select a different folder, click Browse.
+fa.SelectDirBrowseLabel=برای ادامه «بعدی» را بزنید. برای انتخاب پوشه‌ای دیگر «مرور» را بزنید.
+en.SelectDirBrowseLabel=To continue, click Next. If you would like to select a different folder, click Browse.
+fa.DiskSpaceMBLabel=حداقل [mb] مگابایت فضای خالی لازم است.
+en.DiskSpaceMBLabel=At least [mb] MB of free disk space is required.
+fa.ReadyLabel1=آماده‌ی نصب%n%nبا زدن «نصب»، برنامه در پوشه‌ی انتخاب‌شده نصب می‌شود و میانبر آن در منوی شروع و روی دسکتاپ ساخته می‌شود.
+en.ReadyLabel1=Ready to Install%n%nSetup is now ready to begin installing [name] on your computer. Click Install to continue with the installation, or click Back if you want to review or change any settings.
+fa.ButtonBack=بازگشت
+en.ButtonBack=&Back
+fa.ButtonNext=بعدی
+en.ButtonNext=&Next >
+fa.ButtonInstall=نصب
+en.ButtonInstall=&Install
+fa.ButtonFinish=پایان
+en.ButtonFinish=&Finish
+fa.ButtonCancel=لغو
+en.ButtonCancel=Cancel
+fa.ButtonBrowse=مرور
+en.ButtonBrowse=&Browse...
+fa.ButtonYes=بله
+en.ButtonYes=&Yes
+fa.ButtonNo=خیر
+en.ButtonNo=&No
+fa.ButtonOK=تأیید
+en.ButtonOK=OK
+fa.ConfirmUninstall=آیا مطمئن هستید که می‌خواهید %1 و همه‌ی اجزای آن را کاملاً حذف کنید؟
+en.ConfirmUninstall=Are you sure you want to completely remove %1 and all of its components?
+fa.UninstallStatusLabel=لطفاً صبر کنید تا برنامه‌ی حذف، %1 را از رایانه‌ی شما حذف کند.
+en.UninstallStatusLabel=Please wait while Setup removes %1 from your computer.
+fa.StatusExtractFiles=در حال استخراج فایل‌ها…
+en.StatusExtractFiles=Extracting files...
 
 [CustomMessages]
-DesktopIcon=ایجاد میانبر روی دسکتاپ
-AdditionalIcons=آیکون‌های اضافی
+fa.DesktopIcon=ایجاد میانبر روی دسکتاپ
+en.DesktopIcon=Create a &desktop icon
+fa.AdditionalIcons=آیکون‌های اضافی
+en.AdditionalIcons=Additional icons:
+fa.GuidePageTitle=راهنمای نصب و شروع
+en.GuidePageTitle=Quick start guide
+fa.GuidePageDescription=قبل از نصب، این راهنما را بخوانید.
+en.GuidePageDescription=Please read this guide before installing.
+fa.GuideCheck=راهنما را خواندم و متوجه شدم
+en.GuideCheck=I have read and understood the guide
+fa.GuideCheckFirst=اول تیک «راهنما را خواندم و متوجه شدم» را بزنید.
+en.GuideCheckFirst=Please tick “I have read and understood the guide” first.
+fa.GuideText=راهنمای نصب و شروع — TAHA VPN 5G%n%n۱) بعد از نصب، برنامه را از میانبر دسکتاپ یا منوی شروع باز کنید.%n%n۲) در اولین اجرا صبر کنید تا لیست سرورها کامل دانلود و بروز شود؛ این کار ممکن است یک تا دو دقیقه طول بکشد. در این مدت برنامه را نبندید.%n%n۳) از تب «سرورها» یک سرور انتخاب کنید و دکمه‌ی اتصال را بزنید. اگر یک سرور وصل نشد، سرور دیگری را امتحان کنید.%n%n۴) برای خرید اشتراک یا پشتیبانی، به ربات تلگرام @VPN5G_IRBot مراجعه کنید؛ اخبار و اطلاعیه‌ها در کانال @VPNCRACKNET منتشر می‌شود.%n%n۵) تونل تا زمانی که برنامه باز است برقرار می‌ماند. بستن پنجره برنامه را کامل می‌بندد و تونل قطع می‌شود؛ پس برای اینکه وصل بمانید پنجره را باز نگه دارید. از آیکون کنار ساعت ویندوز هم می‌توانید وصل/قطع کنید، پنجره را باز کنید یا خارج شوید.%n%n۶) چیزی اضافه لازم نیست نصب کنید: نه WebView2، نه مرورگر. این برنامه کاملاً مستقل است و همه‌چیز داخل خودش است.
+en.GuideText=Quick start guide — TAHA VPN 5G%n%n1) After installing, open the app from the Desktop shortcut or the Start Menu.%n%n2) On the first run, wait for the server list to finish downloading and updating — it can take one or two minutes. Do not close the app while it loads.%n%n3) Pick a server from the "Servers" tab and press Connect. If one server does not connect, try another.%n%n4) To buy a subscription or get support, use the Telegram bot @VPN5G_IRBot; news is posted on the channel @VPNCRACKNET.%n%n5) The tunnel stays up while the app is open. Closing the window quits the app and disconnects the tunnel, so keep the window open to stay connected. The tray icon next to the clock lets you connect/disconnect, open the window, or quit.%n%n6) Nothing extra needs installing: no WebView2, no browser. The app is fully self-contained.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:DesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: checkedonce
 
 [Files]
 Source: "staging\vpn5g.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\vpn5g-ui.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "staging\Vpn5gWpf.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\xray.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\nmhost.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\README-FA.md"; DestDir: "{app}"; Flags: ignoreversion
-; WebView2 standalone installer (downloaded by CI; ISCC fails if it is missing).
-Source: "MicrosoftEdgeWebView2RuntimeInstallerX64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
+; Footer icons (extracted at setup time, shown on every wizard page).
+Source: "icons\telegram.png"; DestDir: "{tmp}"; Flags: dontcopy
+Source: "icons\globe.png"; DestDir: "{tmp}"; Flags: dontcopy
 
 [Icons]
-Name: "{autoprograms}\{#AppName}\{#AppName}"; Filename: "{app}\vpn5g-ui.exe"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\vpn5g-ui.exe"; Tasks: desktopicon
+Name: "{autoprograms}\{#AppName}\{#AppName}"; Filename: "{app}\Vpn5gWpf.exe"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\Vpn5gWpf.exe"; Tasks: desktopicon
 Name: "{autoprograms}\{#AppName}\حذف {#AppName}"; Filename: "{uninstallexe}"
 
 [Registry]
@@ -142,55 +190,198 @@ Name: "{autoprograms}\{#AppName}\حذف {#AppName}"; Filename: "{uninstallexe}"
 Root: HKCU; Subkey: "Software\Google\Chrome\NativeMessagingHosts\com.taha97kh.vpn5g"; ValueType: string; ValueName: ""; ValueData: "{app}\com.taha97kh.vpn5g.json"; Flags: uninsdeletekey
 
 [Run]
-Filename: "{app}\vpn5g-ui.exe"; Description: "اجرای {#AppName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Vpn5gWpf.exe"; Description: "اجرای {#AppName}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 ; 1) Ask the running app to disconnect the tunnel and exit cleanly
 ;    (loopback-only endpoint; fails silently when the app is not running).
 Filename: "{sys}\curl.exe"; Parameters: "-s -m 5 -X POST http://127.0.0.1:17890/api/quit"; Flags: runhidden skipifdoesntexist
 ; 2) Fallbacks: make sure no tunnel process survives the uninstall.
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM Vpn5gWpf.exe"; Flags: runhidden
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM vpn5g.exe"; Flags: runhidden
-Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM vpn5g-ui.exe"; Flags: runhidden
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM xray.exe"; Flags: runhidden
 
 [UninstallDelete]
 Type: files; Name: "{app}\com.taha97kh.vpn5g.json"
 
 [Code]
-{ WebView2 runtime detection (EdgeUpdate client id of the Evergreen
-  runtime). Per-user installs register under HKCU, so check both hives. }
-function IsWebView2Installed(): Boolean;
-begin
-  Result := RegKeyExists(HKEY_LOCAL_MACHINE, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}');
-  if not Result then
-    Result := RegKeyExists(HKEY_LOCAL_MACHINE, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}');
-  if not Result then
-    Result := RegKeyExists(HKEY_CURRENT_USER, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}');
-end;
-
-{ Install the WebView2 runtime silently when it is missing. Runs in
-  ssPostInstall, before the [Run] entry starts the app. The result code
-  is deliberately ignored: without internet the bootstrapper cannot
-  download the runtime, and the app install must never fail because of
-  that — the launcher shows its usual message on first run instead. }
-procedure InstallWebView2IfMissing();
-var
-  Bootstrapper: String;
-  ResultCode: Integer;
-begin
-  if IsWebView2Installed() then
-    Exit;
-  Bootstrapper := ExpandConstant('{tmp}\MicrosoftEdgeWebView2RuntimeInstallerX64.exe');
-  if not FileExists(Bootstrapper) then
-    Exit;
-  if not WizardSilent() then
-    WizardForm.StatusLabel.Caption := 'در حال نصب Microsoft Edge WebView2 Runtime...';
-  Exec(Bootstrapper, '/silent /install', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-end;
-
 const
   NMHostName = 'com.taha97kh.vpn5g';
   ExtensionID = '{#ExtensionID}';
+  WebsiteURL = 'https://vpn5g.surge.sh';
+  BotURL = 'https://t.me/VPN5G_IRBot';
+
+var
+  GuidePage: TWizardPage;
+  GuideMemo: TNewMemo;
+  GuideCheck: TNewCheckBox;
+  FooterWebsiteImage: TBitmapImage;
+  FooterWebsiteLabel: TLabel;
+  FooterBotImage: TBitmapImage;
+  FooterBotLabel: TLabel;
+
+function IsPersian(): Boolean;
+begin
+  Result := ActiveLanguage() = 'fa';
+end;
+
+{ Open a URL in the system browser. }
+procedure OpenLink(URL: String);
+var
+  ResultCode: Integer;
+begin
+  ShellExec('open', URL, '', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
+end;
+
+procedure FooterWebsiteClick(Sender: TObject);
+begin
+  OpenLink(WebsiteURL);
+end;
+
+procedure FooterBotClick(Sender: TObject);
+begin
+  OpenLink(BotURL);
+end;
+
+{ Load an icon image defensively: a bad image must never break the
+  wizard — the link label still works without its icon. }
+procedure LoadFooterIcon(var Image: TBitmapImage; const FileName: String);
+var
+  Path: String;
+begin
+  try
+    Path := ExpandConstant('{tmp}\' + FileName);
+    ExtractTemporaryFile(FileName);
+    Image.Bitmap.LoadFromFile(Path);
+  except
+    Image.Visible := False;
+  end;
+end;
+
+{ Footer on EVERY wizard page: two clickable links with their own icons,
+  built once in InitializeWizard on the WizardForm so they persist
+  across pages. Layout: [globe icon] vpn5g.surge.sh   [plane icon]
+  t.me/VPN5G_IRBot — right-aligned when Persian is active, left-aligned
+  in English. The notebook is shrunk by 32 px so page content never
+  slides under the footer. }
+procedure BuildFooter();
+var
+  FooterTop, IconSize, Gap, RightEdge, X: Integer;
+  IsFa: Boolean;
+begin
+  IconSize := 20;
+  Gap := 6;
+  IsFa := IsPersian();
+
+  WizardForm.InnerNotebook.Height := WizardForm.InnerNotebook.Height - 32;
+  WizardForm.OuterNotebook.Height := WizardForm.OuterNotebook.Height - 32;
+  FooterTop := WizardForm.Bevel1.Top - 30;
+
+  FooterWebsiteImage := TBitmapImage.Create(WizardForm);
+  FooterWebsiteImage.Parent := WizardForm;
+  FooterWebsiteImage.Top := FooterTop + 4;
+  FooterWebsiteImage.Width := IconSize;
+  FooterWebsiteImage.Height := IconSize;
+  FooterWebsiteImage.Stretch := True;
+  FooterWebsiteImage.Cursor := crHand;
+  FooterWebsiteImage.OnClick := @FooterWebsiteClick;
+
+  FooterWebsiteLabel := TLabel.Create(WizardForm);
+  FooterWebsiteLabel.Parent := WizardForm;
+  FooterWebsiteLabel.Top := FooterTop + 6;
+  FooterWebsiteLabel.Caption := 'vpn5g.surge.sh';
+  FooterWebsiteLabel.Font.Color := clBlue;
+  FooterWebsiteLabel.Font.Style := [fsUnderline];
+  FooterWebsiteLabel.Cursor := crHand;
+  FooterWebsiteLabel.OnClick := @FooterWebsiteClick;
+  FooterWebsiteLabel.AutoSize := True;
+
+  FooterBotImage := TBitmapImage.Create(WizardForm);
+  FooterBotImage.Parent := WizardForm;
+  FooterBotImage.Top := FooterTop + 4;
+  FooterBotImage.Width := IconSize;
+  FooterBotImage.Height := IconSize;
+  FooterBotImage.Stretch := True;
+  FooterBotImage.Cursor := crHand;
+  FooterBotImage.OnClick := @FooterBotClick;
+
+  FooterBotLabel := TLabel.Create(WizardForm);
+  FooterBotLabel.Parent := WizardForm;
+  FooterBotLabel.Top := FooterTop + 6;
+  FooterBotLabel.Caption := 't.me/VPN5G_IRBot';
+  FooterBotLabel.Font.Color := clBlue;
+  FooterBotLabel.Font.Style := [fsUnderline];
+  FooterBotLabel.Cursor := crHand;
+  FooterBotLabel.OnClick := @FooterBotClick;
+  FooterBotLabel.AutoSize := True;
+
+  LoadFooterIcon(FooterWebsiteImage, 'icons\globe.png');
+  LoadFooterIcon(FooterBotImage, 'icons\telegram.png');
+
+  { Lay out from the outer edge inward. In Persian the website item sits
+    at the right, the bot item to its left; in English it is mirrored. }
+  if IsFa then
+  begin
+    RightEdge := WizardForm.ClientWidth - 12;
+    FooterWebsiteLabel.Left := RightEdge - WizardForm.Canvas.TextWidth(FooterWebsiteLabel.Caption);
+    FooterWebsiteImage.Left := FooterWebsiteLabel.Left - Gap - IconSize;
+    X := FooterWebsiteImage.Left - 24;
+    FooterBotLabel.Left := X - WizardForm.Canvas.TextWidth(FooterBotLabel.Caption);
+    FooterBotImage.Left := FooterBotLabel.Left - Gap - IconSize;
+  end
+  else
+  begin
+    X := 12;
+    FooterWebsiteImage.Left := X;
+    FooterWebsiteLabel.Left := X + IconSize + Gap;
+    X := FooterWebsiteLabel.Left + WizardForm.Canvas.TextWidth(FooterWebsiteLabel.Caption) + 24;
+    FooterBotImage.Left := X;
+    FooterBotLabel.Left := X + IconSize + Gap;
+  end;
+end;
+
+{ Guide page: created right after Welcome (wpWelcome), so the wizard
+  order is language -> welcome -> guide (+tick) -> location -> ready
+  -> install -> finish. The memo is read-only; Next is blocked until
+  the checkbox is ticked (see NextButtonClick). }
+procedure BuildGuidePage();
+begin
+  GuidePage := CreateCustomPage(wpWelcome, ExpandConstant('{cm:GuidePageTitle}'), ExpandConstant('{cm:GuidePageDescription}'));
+
+  GuideMemo := TNewMemo.Create(WizardForm);
+  GuideMemo.Parent := GuidePage.Surface;
+  GuideMemo.Left := 0;
+  GuideMemo.Top := 0;
+  GuideMemo.Width := GuidePage.SurfaceWidth;
+  GuideMemo.Height := GuidePage.SurfaceHeight - 36;
+  GuideMemo.ReadOnly := True;
+  GuideMemo.WordWrap := True;
+  GuideMemo.ScrollBars := ssVertical;
+  GuideMemo.Text := ExpandConstant('{cm:GuideText}');
+
+  GuideCheck := TNewCheckBox.Create(WizardForm);
+  GuideCheck.Parent := GuidePage.Surface;
+  GuideCheck.Left := 0;
+  GuideCheck.Top := GuidePage.SurfaceHeight - 28;
+  GuideCheck.Width := GuidePage.SurfaceWidth;
+  GuideCheck.Caption := ExpandConstant('{cm:GuideCheck}');
+end;
+
+procedure InitializeWizard();
+begin
+  BuildGuidePage();
+  BuildFooter();
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  if (CurPageID = GuidePage.ID) and (not GuideCheck.Checked) then
+  begin
+    MsgBox(ExpandConstant('{cm:GuideCheckFirst}'), mbInformation, MB_OK);
+    Result := False;
+  end;
+end;
 
 { Write the Native Messaging host manifest. It must contain the absolute
   path of nmhost.exe, which is only known at install time (the app
@@ -217,7 +408,6 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
   begin
-    InstallWebView2IfMissing();
     WriteNMHostManifest();
   end;
 end;
