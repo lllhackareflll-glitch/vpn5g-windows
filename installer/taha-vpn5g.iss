@@ -376,7 +376,10 @@ end;
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
-  if (CurPageID = GuidePage.ID) and (not GuideCheck.Checked) then
+  { In silent mode there is nobody to tick the box or click OK:
+    the MsgBox below hung the silent install forever (run #15).
+    WizardSilent() skips the gate entirely for /VERYSILENT installs. }
+  if (not WizardSilent()) and (CurPageID = GuidePage.ID) and (not GuideCheck.Checked) then
   begin
     MsgBox(ExpandConstant('{cm:GuideCheckFirst}'), mbInformation, MB_OK);
     Result := False;
