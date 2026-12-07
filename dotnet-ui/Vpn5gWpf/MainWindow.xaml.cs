@@ -292,6 +292,22 @@ public partial class MainWindow : Window
             start.Environment["VPN5G_NO_TRAY"] = "1";
             _engineProcess = Process.Start(start);
             _engineOwned = true;
+            // If the engine we started quits cleanly (POST /api/quit
+            // exits 0), the UI has no engine anymore — quit the whole
+            // app. A crash (non-zero) leaves the window open so the
+            // poll error bar + retry can handle it. _engineReady guards
+            // the startup race where the single-instance guard exits
+            // because another engine is already running.
+            var engine = _engineProcess;
+            if (engine is not null)
+            {
+                engine.EnableRaisingEvents = true;
+                engine.Exited += (s, _) =>
+                {
+                    if (s is Process p && p.ExitCode == 0 && _engineOwned && _engineReady && !_quitting)
+                        Dispatcher.Invoke(() => Application.Current?.Shutdown());
+                };
+            }
         }
         catch
         {
