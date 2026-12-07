@@ -12,7 +12,7 @@ namespace Vpn5gWpf;
 /// exits (same semantics as the old C++ launcher). The engine (vpn5g.exe)
 /// has its own single-instance guard; this one guards the WPF window.
 /// </summary>
-public partial class App : Application
+public partial class App : System.Windows.Application
 {
     private const string MutexName = "TAHA VPN 5G WPF Single Instance";
     private static Mutex? _mutex;
