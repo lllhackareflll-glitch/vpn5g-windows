@@ -31,7 +31,7 @@
 ; fixed id (derived from the extension's public key in manifest.json);
 ; if the extension key ever changes, ExtensionID here must change too.
 
-#define AppVersion "2.2.2"
+#define AppVersion "2.2.3"
 #define AppName "TAHA VPN 5G"
 #define ExtensionID "piknplkcmlhcmpngpjobbcflldoeailb"
 
