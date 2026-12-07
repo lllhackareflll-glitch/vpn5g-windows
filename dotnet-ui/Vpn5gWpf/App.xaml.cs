@@ -1,4 +1,6 @@
+using System;
 using System.Diagnostics;
+using System.IO;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -28,6 +30,15 @@ public partial class App : System.Windows.Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+
+        // Crash diagnostics: a WPF crash (in CI or on a user PC) leaves no
+        // trace in the console. Log it to a file so the next failure names
+        // the exception instead of guessing.
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+            LogCrash(args.ExceptionObject as Exception, "AppDomain.UnhandledException");
+        DispatcherUnhandledException += (_, args) =>
+            LogCrash(args.Exception, "DispatcherUnhandledException");
+        LogStartup();
 
         // Persian-first formatting (prices, GB, dates) on every thread.
         var fa = new CultureInfo("fa-IR");
@@ -69,6 +80,30 @@ public partial class App : System.Windows.Application
             // Best effort only: the other instance is already running and
             // usable; failing to raise it is not fatal.
         }
+    }
+
+    private static void LogStartup()
+    {
+        try
+        {
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TAHA VPN 5G");
+            Directory.CreateDirectory(dir);
+            File.AppendAllText(Path.Combine(dir, "wpf-crash.log"),
+                $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] Started: ProcessPath={Environment.ProcessPath} BaseDirectory={AppContext.BaseDirectory}\n");
+        }
+        catch { }
+    }
+
+    private static void LogCrash(Exception? ex, string source)
+    {
+        try
+        {
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TAHA VPN 5G");
+            Directory.CreateDirectory(dir);
+            File.AppendAllText(Path.Combine(dir, "wpf-crash.log"),
+                $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {source}: {ex?.GetType().FullName}: {ex?.Message}\n{ex}\n");
+        }
+        catch { }
     }
 
     protected override void OnExit(ExitEventArgs e)
