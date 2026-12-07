@@ -9,6 +9,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 
 namespace Vpn5gWpf;
@@ -343,8 +344,8 @@ public partial class MainWindow : Window
         if (s.Connected)
         {
             StatusText.Text = "متصل";
-            PowerButton.Background = new SolidColorBrush(Color.FromRgb(0x1E, 0xA0, 0x8E));
-            StatusDot.Fill = new SolidColorBrush(Color.FromRgb(0x1E, 0xA0, 0x8E));
+            PowerButton.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x1E, 0xA0, 0x8E));
+            StatusDot.Fill = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x1E, 0xA0, 0x8E));
             var name = string.IsNullOrWhiteSpace(s.ServerName) ? "" : s.ServerName;
             var country = string.IsNullOrWhiteSpace(s.Country) ? "" : " — " + s.Country;
             ServerLine.Text = string.IsNullOrWhiteSpace(name)
@@ -363,8 +364,8 @@ public partial class MainWindow : Window
         else
         {
             StatusText.Text = "قطع است";
-            PowerButton.Background = new SolidColorBrush(Color.FromRgb(0xCB, 0xD5, 0xE1));
-            StatusDot.Fill = new SolidColorBrush(Color.FromRgb(0x94, 0xA3, 0xB8));
+            PowerButton.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0xCB, 0xD5, 0xE1));
+            StatusDot.Fill = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x94, 0xA3, 0xB8));
             ServerLine.Text = _selectedServerId is not null
                 ? "سرور انتخاب شده — برای اتصال دکمه را بزنید"
                 : "سروری انتخاب نشده — از تب سرورها یکی را انتخاب کنید";
@@ -708,7 +709,7 @@ public partial class MainWindow : Window
 
     private void PlanBuyButton_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button b || b.Tag is not string url || string.IsNullOrWhiteSpace(url)) return;
+        if (sender is not System.Windows.Controls.Button b || b.Tag is not string url || string.IsNullOrWhiteSpace(url)) return;
         OpenUrl(url);
     }
 
@@ -812,7 +813,7 @@ public partial class MainWindow : Window
 
     private void ProfileLinkButton_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button b || b.Tag is not string url) return;
+        if (sender is not System.Windows.Controls.Button b || b.Tag is not string url) return;
         OpenUrl(url);
     }
 
@@ -974,7 +975,7 @@ public partial class MainWindow : Window
 
     private void OpenUrlButton_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button b || b.Tag is not string url) return;
+        if (sender is not System.Windows.Controls.Button b || b.Tag is not string url) return;
         OpenUrl(url);
     }
 
