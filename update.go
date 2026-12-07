@@ -17,14 +17,15 @@ import (
 
 // In-app update: check GitHub releases, download VPN5G-Windows.zip, and
 // apply it via a detached updater script that replaces the app files and
-// restarts the app. The repo does not exist yet — a 404 / no releases is
-// treated as "no update", silently. No network is also silent: no banner,
-// no error, no retry loop. The update path never bricks the install: the
-// zip is downloaded to a temp dir and verified (it must extract and contain
-// vpn5g.exe) before anything is replaced.
+// restarts the app. Releases live on our fork (lllhackareflll-glitch);
+// a 404 / no releases is treated as "no update", silently. No network
+// is also silent: no banner, no error, no retry loop. The update path
+// never bricks the install: the zip is downloaded to a temp dir and
+// verified (it must extract and contain vpn5g.exe) before anything is
+// replaced.
 
 const (
-	githubLatestReleaseURL = "https://api.github.com/repos/taha97kh/vpn5g-windows/releases/latest"
+	githubLatestReleaseURL = "https://api.github.com/repos/lllhackareflll-glitch/vpn5g-windows/releases/latest"
 	updateAssetName        = "VPN5G-Windows.zip"
 	updateCheckInterval    = 24 * time.Hour
 )
