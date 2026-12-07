@@ -360,11 +360,14 @@ func failApply(err error) error {
 }
 
 // writeUpdaterScript writes updater.bat next to the temp zip. The script:
-//  1. waits until vpn5g.exe has exited (up to ~30s, then force-kills it),
+//  1. waits until Vpn5gWpf.exe and vpn5g.exe have exited (up to ~30s,
+//     then force-kills them) — the WPF exe must be gone too, or the
+//     extract cannot replace it,
 //  2. kills xray.exe if still running,
 //  3. backs up the current vpn5g.exe, extracts the zip over the app dir,
 //  4. on extract failure restores the backup; on success deletes it,
-//  5. restarts vpn5g.exe, cleans up the zip, and deletes itself.
+//  5. restarts Vpn5gWpf.exe if present (else vpn5g.exe), cleans up the
+//     zip, and deletes itself.
 func writeUpdaterScript(appDir, zipPath string) (string, error) {
 	dir, err := updateTempDir()
 	if err != nil {
@@ -378,11 +381,16 @@ func writeUpdaterScript(appDir, zipPath string) (string, error) {
 		"set \"BAT=" + batPath + "\"\r\n" +
 		"\r\n" +
 		"rem Wait for the old app to exit (it exits right after launching us).\r\n" +
+		"rem Both exes must be gone: the WPF window and the engine.\r\n" +
 		"set /a TRIES=0\r\n" +
 		":waitloop\r\n" +
+		"tasklist /FI \"IMAGENAME eq Vpn5gWpf.exe\" 2>nul | find /I \"Vpn5gWpf.exe\" >nul\r\n" +
+		"if errorlevel 0 goto stillrunning\r\n" +
 		"tasklist /FI \"IMAGENAME eq vpn5g.exe\" 2>nul | find /I \"vpn5g.exe\" >nul\r\n" +
 		"if errorlevel 1 goto gone\r\n" +
+		":stillrunning\r\n" +
 		"set /a TRIES+=1\r\n" +
+		"if %TRIES% GEQ 30 taskkill /F /IM Vpn5gWpf.exe >nul 2>&1\r\n" +
 		"if %TRIES% GEQ 30 taskkill /F /IM vpn5g.exe >nul 2>&1\r\n" +
 		"if %TRIES% GEQ 32 goto gone\r\n" +
 		"timeout /t 1 /nobreak >nul\r\n" +
@@ -403,7 +411,10 @@ func writeUpdaterScript(appDir, zipPath string) (string, error) {
 		"if exist \"%APP_DIR%\\vpn5g.exe\" del /F /Q \"%APP_DIR%\\vpn5g.exe\" >nul 2>&1\r\n" +
 		"if exist \"%APP_DIR%\\vpn5g.exe.bak\" ren \"%APP_DIR%\\vpn5g.exe.bak\" \"vpn5g.exe\"\r\n" +
 		":restart\r\n" +
-		"start \"\" \"%APP_DIR%\\vpn5g.exe\"\r\n" +
+		"rem Restart the WPF app when it is part of the install (v2.3.0+),\r\n" +
+		"rem otherwise fall back to the engine exe (pre-WPF installs).\r\n" +
+		"if exist \"%APP_DIR%\\Vpn5gWpf.exe\" start \"\" \"%APP_DIR%\\Vpn5gWpf.exe\"\r\n" +
+		"if not exist \"%APP_DIR%\\Vpn5gWpf.exe\" start \"\" \"%APP_DIR%\\vpn5g.exe\"\r\n" +
 		"del /F /Q \"%ZIP%\" >nul 2>&1\r\n" +
 		"del /F /Q \"%ZIP%.tmp\" >nul 2>&1\r\n" +
 		"(goto) 2>nul & del \"%BAT%\"\r\n"

@@ -11,13 +11,14 @@ import (
 	"github.com/getlantern/systray"
 )
 
-// openAppWindow opens the app's own window (vpn5g-ui.exe, the WebView2
-// launcher) when it sits next to this exe; otherwise it falls back to
-// the browser. The launcher brings the running window to front when the
-// app is already up, so this never starts a second tunnel.
+// openAppWindow opens the app's own window (Vpn5gWpf.exe, the native
+// WPF app since v2.3.0) when it sits next to this exe; otherwise it
+// falls back to the browser. The WPF app brings the running window to
+// front when the app is already up, so this never starts a second
+// tunnel. (The old WebView2 launcher vpn5g-ui.exe is no longer shipped.)
 func openAppWindow() {
 	if exe, err := os.Executable(); err == nil {
-		ui := filepath.Join(filepath.Dir(exe), "vpn5g-ui.exe")
+		ui := filepath.Join(filepath.Dir(exe), "Vpn5gWpf.exe")
 		if _, err := os.Stat(ui); err == nil {
 			_ = exec.Command(ui).Start()
 			return

@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	appVersion     = "v2.2.3"
+	appVersion     = "v2.3.0"
 	proxyPort      = 10809
 	uiPort         = 17890
 	sessionMinutes = 30
@@ -89,14 +89,20 @@ func main() {
 	// System tray (Windows only; a no-op elsewhere). The tray owns the
 	// process lifetime on Windows: choosing Quit there stops the tunnel
 	// and exits. The UI stays available at 127.0.0.1:17890.
-	trayQuit := runTray(conn, func() {
-		log.Println("tray quit requested")
-		conn.disconnect()
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(ctx)
-		os.Exit(0)
-	})
+	// In WPF mode (v2.3.0) the WPF app owns the tray and starts the
+	// engine with VPN5G_NO_TRAY=1, so the Go tray is skipped and there
+	// is exactly one tray icon.
+	var trayQuit chan struct{}
+	if os.Getenv("VPN5G_NO_TRAY") == "" {
+		trayQuit = runTray(conn, func() {
+			log.Println("tray quit requested")
+			conn.disconnect()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = srv.Shutdown(ctx)
+			os.Exit(0)
+		})
+	}
 	_ = trayQuit
 
 	stop := make(chan os.Signal, 1)
