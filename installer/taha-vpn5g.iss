@@ -15,15 +15,16 @@
 ; behind, and removes the Native Messaging registration.
 ;
 ; WebView2: the installer bundles the Microsoft Edge WebView2 Evergreen
-; bootstrapper (MicrosoftEdgeWebView2RuntimeInstallerX64.exe, downloaded
-; by CI before ISCC — see the "installer" job in build-windows.yml) and
-; installs the runtime SILENTLY when the PC does not have it, so the app
-; just works and the user never sees the launcher's "WebView2 is missing"
-; dialog. The install is deliberately failure-tolerant: if the download
-; fails (offline PC) the app install still succeeds and the launcher
-; shows its usual message on first run instead. For a local ISCC run,
-; place the bootstrapper next to this script first (same as the
-; TurkBot installer).
+; STANDALONE installer (MicrosoftEdgeWebView2RuntimeInstallerX64.exe,
+; ~281 MB, downloaded by CI before ISCC — see the "installer" job in
+; build-windows.yml) and installs the runtime SILENTLY from that file
+; when the PC does not have it — no download happens on the user's PC,
+; so the app just works and the user never sees the launcher's
+; "WebView2 is missing" dialog. The install is deliberately
+; failure-tolerant: if the runtime install fails, the app install still
+; succeeds and the launcher shows its usual message on first run
+; instead. For a local ISCC run, place the standalone installer next
+; to this script first.
 ;
 ; The Native Messaging host manifest (com.taha97kh.vpn5g.json) is written
 ; by the Pascal code below at install time because it must contain the
@@ -127,7 +128,7 @@ Source: "staging\vpn5g-ui.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\xray.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\nmhost.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\README-FA.md"; DestDir: "{app}"; Flags: ignoreversion
-; WebView2 bootstrapper (downloaded by CI; ISCC fails if it is missing).
+; WebView2 standalone installer (downloaded by CI; ISCC fails if it is missing).
 Source: "MicrosoftEdgeWebView2RuntimeInstallerX64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 
 [Icons]
