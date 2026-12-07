@@ -105,6 +105,13 @@ jobs:
           Expand-Archive -Path VPN5G-Windows.zip -DestinationPath installer/staging -Force
           Get-ChildItem installer/staging
 
+      - name: Download WebView2 bootstrapper
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile "installer\MicrosoftEdgeWebView2RuntimeInstallerX64.exe"
+          if (-not (Test-Path "installer\MicrosoftEdgeWebView2RuntimeInstallerX64.exe")) { throw "WebView2 bootstrapper download failed" }
+          "WebView2 bootstrapper: $((Get-Item "installer\MicrosoftEdgeWebView2RuntimeInstallerX64.exe").Length) bytes"
+
       - name: Install Inno Setup
         run: choco install innosetup -y
 
