@@ -121,7 +121,9 @@ jobs:
       - name: Silent install
         shell: pwsh
         run: |
-          Start-Process -FilePath ".\TAHA VPN 5G Setup.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
+          $proc = Start-Process -FilePath ".\TAHA VPN 5G Setup.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -PassThru
+          if (-not $proc.WaitForExit(300000)) { throw "Silent install timed out after 5 min (installer still running)" }
+          if ($proc.ExitCode -ne 0) { throw "Silent install failed with exit code $($proc.ExitCode)" }
           $appDir = Join-Path $env:LOCALAPPDATA "Programs\TAHA VPN 5G"
           foreach ($f in @("vpn5g.exe", "xray.exe", "Vpn5gWpf.exe", "nmhost.exe", "com.taha97kh.vpn5g.json")) {
             if (-not (Test-Path (Join-Path $appDir $f))) { throw "$f missing after install in $appDir" }
@@ -146,11 +148,13 @@ jobs:
                 $r = Invoke-WebRequest -Uri http://127.0.0.1:17890 -UseBasicParsing -TimeoutSec 2
                 if ($r.StatusCode -eq 200) { $ok = $true; break }
               } catch { Start-Sleep -Seconds 1 }
+              $ui.Refresh()
+              if ($ui.HasExited) { throw "Vpn5gWpf.exe exited during startup (exit code $($ui.ExitCode))" }
             }
             if (-not $ok) { throw "UI did not respond with HTTP 200 via the WPF app" }
             if ($ui.HasExited) { throw "Vpn5gWpf.exe exited unexpectedly" }
             if (-not (Get-Process vpn5g -ErrorAction SilentlyContinue)) { throw "vpn5g.exe is not running as the WPF app's child" }
-            Write-Host "App runs after install: WPF window + engine API answer HTTP 200."
+            Write-Host "App runs after install: WPF window + engine API answer HTTP 200." 
 
             # Native Messaging host: one framed {"type":"ping"} on stdin,
             # one framed reply on stdout; it must report app_running=true.
@@ -187,6 +191,12 @@ jobs:
             if (-not $nm.WaitForExit(5000)) { throw "nmhost did not exit after stdin closed" }
             Write-Host "NM host ping OK."
           } finally {
+            $crashLog = Join-Path $env:LOCALAPPDATA "TAHA VPN 5G\wpf-crash.log"
+            if (Test-Path $crashLog) { Write-Host "--- wpf-crash.log ---"; Get-Content $crashLog -Raw | Write-Host }
+            try {
+              $evts = Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='.NET Runtime'; StartTime=(Get-Date).AddMinutes(-10)} -ErrorAction Stop
+              $evts | ForEach-Object { Write-Host "--- .NET Runtime event ---"; Write-Host $_.Message }
+            } catch { Write-Host "No recent .NET Runtime events." }
             # Silent uninstall must quit the app itself (via /api/quit)
             # and remove the files + the NM host registry key.
             $unins = Join-Path $appDir "unins000.exe"
@@ -252,6 +262,8 @@ jobs:
                 $r = Invoke-WebRequest -Uri http://127.0.0.1:17890 -UseBasicParsing -TimeoutSec 2
                 if ($r.StatusCode -eq 200) { $ok = $true; break }
               } catch { Start-Sleep -Seconds 1 }
+              $ui.Refresh()
+              if ($ui.HasExited) { throw "Vpn5gWpf.exe exited during startup (exit code $($ui.ExitCode))" }
             }
             if (-not $ok) { throw "UI did not respond with HTTP 200 via the WPF app" }
             if ($ui.HasExited) { throw "Vpn5gWpf.exe exited unexpectedly" }
@@ -260,6 +272,12 @@ jobs:
             if ($s.StatusCode -ne 200) { throw "/api/stats did not answer HTTP 200" }
             Write-Host "WPF smoke test passed: UI + /api/stats reachable, both processes running."
           } finally {
+            $crashLog = Join-Path $env:LOCALAPPDATA "TAHA VPN 5G\wpf-crash.log"
+            if (Test-Path $crashLog) { Write-Host "--- wpf-crash.log ---"; Get-Content $crashLog -Raw | Write-Host }
+            try {
+              $evts = Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='.NET Runtime'; StartTime=(Get-Date).AddMinutes(-10)} -ErrorAction Stop
+              $evts | ForEach-Object { Write-Host "--- .NET Runtime event ---"; Write-Host $_.Message }
+            } catch { Write-Host "No recent .NET Runtime events." }
             # Quitting via /api/quit must stop the app AND the WPF window.
             try { Invoke-WebRequest -Uri http://127.0.0.1:17890/api/quit -Method Post -UseBasicParsing -TimeoutSec 5 | Out-Null } catch {}
             Start-Sleep -Seconds 5
