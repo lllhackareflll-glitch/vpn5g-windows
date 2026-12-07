@@ -58,7 +58,7 @@ public partial class MainWindow : Window
     private bool _autoStart;
     private bool _dismissedUpdate;
     private bool _updateInstalling;
-    private readonly System.Windows.Forms.NotifyIcon _tray;
+    private System.Windows.Forms.NotifyIcon? _tray;
     private string _currentSession = "";
 
     public MainWindow()
@@ -79,26 +79,9 @@ public partial class MainWindow : Window
         view.GroupDescriptions.Add(byGroup);
         ServersList.ItemsSource = view;
 
-        // Tray icon (the WPF app owns the tray in WPF mode; the Go engine
-        // is started with VPN5G_NO_TRAY=1 so there is exactly one icon).
-        _tray = new System.Windows.Forms.NotifyIcon
-        {
-            Text = "TAHA VPN 5G",
-            Visible = true,
-            Icon = GetTrayIcon(),
-        };
-        var menu = new System.Windows.Forms.ContextMenuStrip { RightToLeft = System.Windows.Forms.RightToLeft.Yes };
-        var connectItem = new System.Windows.Forms.ToolStripMenuItem("اتصال", null, async (_, _) => await TrayConnectAsync());
-        var disconnectItem = new System.Windows.Forms.ToolStripMenuItem("قطع اتصال", null, async (_, _) => await UserDisconnectAsync("tray"));
-        var showItem = new System.Windows.Forms.ToolStripMenuItem("باز کردن برنامه", null, (_, _) => ShowWindowFromTray());
-        var quitItem = new System.Windows.Forms.ToolStripMenuItem("خروج", null, (_, _) => BeginQuit());
-        menu.Items.Add(connectItem);
-        menu.Items.Add(disconnectItem);
-        menu.Items.Add(showItem);
-        menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
-        menu.Items.Add(quitItem);
-        _tray.ContextMenuStrip = menu;
-        _tray.DoubleClick += (_, _) => ShowWindowFromTray();
+        // Tray icon is created in SetupTray() from the Loaded handler,
+        // NOT here: the WinForms NotifyIcon must not exist before the WPF
+        // window's HwndSource is created (it crashed startup in CI).
 
         _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _pollTimer.Tick += async (_, _) => await PollOnceAsync();
@@ -109,6 +92,7 @@ public partial class MainWindow : Window
 
         Loaded += async (_, _) =>
         {
+            SetupTray();
             AnimateEntrance();
             await LoadServerCacheAsync();
             await StartEngineAsync();
@@ -122,8 +106,8 @@ public partial class MainWindow : Window
         Closing += MainWindow_Closing;
         Closed += (_, _) =>
         {
-            _tray.Visible = false;
-            _tray.Dispose();
+            _tray?.Visible = false;
+            _tray?.Dispose();
             _api.Dispose();
         };
     }
@@ -146,6 +130,34 @@ public partial class MainWindow : Window
     }
 
     // ------------------------------------------------------------------ setup
+    // Tray icon, created only AFTER the window is shown (Loaded).
+    // Creating the WinForms NotifyIcon in the constructor — before WPF
+    // creates the window's HwndSource — crashed the app on startup in CI
+    // (DllNotFoundException in HwndSubclass.SetWindowLongPtrWndProc).
+    // The WPF app owns the tray; the Go engine is started with
+    // VPN5G_NO_TRAY=1 so there is exactly one icon.
+    private void SetupTray()
+    {
+        _tray = new System.Windows.Forms.NotifyIcon
+        {
+            Text = "TAHA VPN 5G",
+            Visible = true,
+            Icon = GetTrayIcon(),
+        };
+        var menu = new System.Windows.Forms.ContextMenuStrip { RightToLeft = System.Windows.Forms.RightToLeft.Yes };
+        var connectItem = new System.Windows.Forms.ToolStripMenuItem("اتصال", null, async (_, _) => await TrayConnectAsync());
+        var disconnectItem = new System.Windows.Forms.ToolStripMenuItem("قطع اتصال", null, async (_, _) => await UserDisconnectAsync("tray"));
+        var showItem = new System.Windows.Forms.ToolStripMenuItem("باز کردن برنامه", null, (_, _) => ShowWindowFromTray());
+        var quitItem = new System.Windows.Forms.ToolStripMenuItem("خروج", null, (_, _) => BeginQuit());
+        menu.Items.Add(connectItem);
+        menu.Items.Add(disconnectItem);
+        menu.Items.Add(showItem);
+        menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
+        menu.Items.Add(quitItem);
+        _tray.ContextMenuStrip = menu;
+        _tray.DoubleClick += (_, _) => ShowWindowFromTray();
+    }
+
     private System.Drawing.Icon? GetTrayIcon()
     {
         try
