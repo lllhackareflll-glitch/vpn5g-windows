@@ -14,13 +14,24 @@
 ; (POST /api/quit, then taskkill as a fallback) so no tunnel is left
 ; behind, and removes the Native Messaging registration.
 ;
+; WebView2: the installer bundles the Microsoft Edge WebView2 Evergreen
+; bootstrapper (MicrosoftEdgeWebView2RuntimeInstallerX64.exe, downloaded
+; by CI before ISCC — see the "installer" job in build-windows.yml) and
+; installs the runtime SILENTLY when the PC does not have it, so the app
+; just works and the user never sees the launcher's "WebView2 is missing"
+; dialog. The install is deliberately failure-tolerant: if the download
+; fails (offline PC) the app install still succeeds and the launcher
+; shows its usual message on first run instead. For a local ISCC run,
+; place the bootstrapper next to this script first (same as the
+; TurkBot installer).
+;
 ; The Native Messaging host manifest (com.taha97kh.vpn5g.json) is written
 ; by the Pascal code below at install time because it must contain the
 ; ABSOLUTE path of nmhost.exe. Its allowed_origins lists the extension's
 ; fixed id (derived from the extension's public key in manifest.json);
 ; if the extension key ever changes, ExtensionID here must change too.
 
-#define AppVersion "2.2.1"
+#define AppVersion "2.2.2"
 #define AppName "TAHA VPN 5G"
 #define ExtensionID "piknplkcmlhcmpngpjobbcflldoeailb"
 
@@ -116,6 +127,8 @@ Source: "staging\vpn5g-ui.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\xray.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\nmhost.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\README-FA.md"; DestDir: "{app}"; Flags: ignoreversion
+; WebView2 bootstrapper (downloaded by CI; ISCC fails if it is missing).
+Source: "MicrosoftEdgeWebView2RuntimeInstallerX64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 
 [Icons]
 Name: "{autoprograms}\{#AppName}\{#AppName}"; Filename: "{app}\vpn5g-ui.exe"
@@ -143,6 +156,37 @@ Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM xray.exe"; Flags: runhidden
 Type: files; Name: "{app}\com.taha97kh.vpn5g.json"
 
 [Code]
+{ WebView2 runtime detection (EdgeUpdate client id of the Evergreen
+  runtime). Per-user installs register under HKCU, so check both hives. }
+function IsWebView2Installed(): Boolean;
+begin
+  Result := RegKeyExists(HKEY_LOCAL_MACHINE, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}');
+  if not Result then
+    Result := RegKeyExists(HKEY_LOCAL_MACHINE, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}');
+  if not Result then
+    Result := RegKeyExists(HKEY_CURRENT_USER, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}');
+end;
+
+{ Install the WebView2 runtime silently when it is missing. Runs in
+  ssPostInstall, before the [Run] entry starts the app. The result code
+  is deliberately ignored: without internet the bootstrapper cannot
+  download the runtime, and the app install must never fail because of
+  that — the launcher shows its usual message on first run instead. }
+procedure InstallWebView2IfMissing();
+var
+  Bootstrapper: String;
+  ResultCode: Integer;
+begin
+  if IsWebView2Installed() then
+    Exit;
+  Bootstrapper := ExpandConstant('{tmp}\MicrosoftEdgeWebView2RuntimeInstallerX64.exe');
+  if not FileExists(Bootstrapper) then
+    Exit;
+  if not WizardSilent() then
+    WizardForm.StatusLabel.Caption := 'در حال نصب Microsoft Edge WebView2 Runtime...';
+  Exec(Bootstrapper, '/silent /install', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
 const
   NMHostName = 'com.taha97kh.vpn5g';
   ExtensionID = '{#ExtensionID}';
@@ -171,5 +215,8 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
+  begin
+    InstallWebView2IfMissing();
     WriteNMHostManifest();
+  end;
 end;
