@@ -323,10 +323,10 @@ begin
   if IsFa then
   begin
     RightEdge := WizardForm.ClientWidth - 12;
-    FooterWebsiteLabel.Left := RightEdge - WizardForm.Canvas.TextWidth(FooterWebsiteLabel.Caption);
+    FooterWebsiteLabel.Left := RightEdge - FooterWebsiteLabel.Width;
     FooterWebsiteImage.Left := FooterWebsiteLabel.Left - Gap - IconSize;
     X := FooterWebsiteImage.Left - 24;
-    FooterBotLabel.Left := X - WizardForm.Canvas.TextWidth(FooterBotLabel.Caption);
+    FooterBotLabel.Left := X - FooterBotLabel.Width;
     FooterBotImage.Left := FooterBotLabel.Left - Gap - IconSize;
   end
   else
@@ -334,7 +334,7 @@ begin
     X := 12;
     FooterWebsiteImage.Left := X;
     FooterWebsiteLabel.Left := X + IconSize + Gap;
-    X := FooterWebsiteLabel.Left + WizardForm.Canvas.TextWidth(FooterWebsiteLabel.Caption) + 24;
+    X := FooterWebsiteLabel.Left + FooterWebsiteLabel.Width + 24;
     FooterBotImage.Left := X;
     FooterBotLabel.Left := X + IconSize + Gap;
   end;
