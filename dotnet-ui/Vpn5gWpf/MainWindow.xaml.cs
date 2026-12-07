@@ -128,12 +128,29 @@ public partial class MainWindow : Window
         };
     }
 
+
+    /// <summary>
+    /// Directory of the running exe. AppContext.BaseDirectory is WRONG for a
+    /// single-file publish: it points at the temp extraction folder, not the
+    /// folder the user installed into. Environment.ProcessPath is the real exe.
+    /// </summary>
+    private static string ExeDir()
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(Environment.ProcessPath);
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) return dir;
+        }
+        catch { }
+        return AppContext.BaseDirectory;
+    }
+
     // ------------------------------------------------------------------ setup
     private System.Drawing.Icon? GetTrayIcon()
     {
         try
         {
-            var iconPath = Path.Combine(AppContext.BaseDirectory, "icon.ico");
+            var iconPath = Path.Combine(ExeDir(), "icon.ico");
             return File.Exists(iconPath) ? new System.Drawing.Icon(iconPath) : System.Drawing.SystemIcons.Application;
         }
         catch
@@ -161,7 +178,7 @@ public partial class MainWindow : Window
         {
             using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: true)
                 ?? Registry.CurrentUser.CreateSubKey(RunKeyPath);
-            var exe = Path.Combine(AppContext.BaseDirectory, "Vpn5gWpf.exe");
+            var exe = Path.Combine(ExeDir(), "Vpn5gWpf.exe");
             if (on)
                 key.SetValue(RunValueName, $"\"{exe}\"");
             else
@@ -241,7 +258,7 @@ public partial class MainWindow : Window
         }
 
         // Start the engine as a child process.
-        var exe = Path.Combine(AppContext.BaseDirectory, "vpn5g.exe");
+        var exe = Path.Combine(ExeDir(), "vpn5g.exe");
         if (!File.Exists(exe))
         {
             EngineErrorBar.Visibility = Visibility.Visible;
@@ -252,7 +269,7 @@ public partial class MainWindow : Window
         {
             var start = new ProcessStartInfo(exe)
             {
-                WorkingDirectory = AppContext.BaseDirectory,
+                WorkingDirectory = ExeDir(),
                 UseShellExecute = false,
                 CreateNoWindow = true,
             };
@@ -965,7 +982,7 @@ public partial class MainWindow : Window
     {
         try
         {
-            Process.Start(new ProcessStartInfo("explorer.exe", AppContext.BaseDirectory) { UseShellExecute = true });
+            Process.Start(new ProcessStartInfo("explorer.exe", ExeDir()) { UseShellExecute = true });
         }
         catch
         {
