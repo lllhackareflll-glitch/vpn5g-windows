@@ -60,7 +60,13 @@ jobs:
           dotnet-version: '8.0.x'
 
       - name: Publish WPF app (self-contained single-file, win-x64)
-        run: dotnet publish dotnet-ui/Vpn5gWpf/Vpn5gWpf.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -o wpf-out
+        run: dotnet publish dotnet-ui/Vpn5gWpf/Vpn5gWpf.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o wpf-out
+
+      - name: Verify the single-file bundle (native DLLs must be inside the exe)
+        run: |
+          Get-ChildItem wpf-out | Format-Table Name, Length
+          if (Test-Path wpf-out/wpfgfx_cor3.dll) { throw "wpfgfx_cor3.dll published as a separate file — IncludeNativeLibrariesForSelfExtract did not take effect" }
+          if (-not (Test-Path wpf-out/Vpn5gWpf.exe)) { throw "Vpn5gWpf.exe missing from wpf-out" }
 
       - name: Upload WPF artifact
         uses: actions/upload-artifact@v4
