@@ -106,8 +106,11 @@ public partial class MainWindow : Window
         Closing += MainWindow_Closing;
         Closed += (_, _) =>
         {
-            _tray?.Visible = false;
-            _tray?.Dispose();
+            if (_tray != null)
+            {
+                _tray.Visible = false;
+                _tray.Dispose();
+            }
             _api.Dispose();
         };
     }
