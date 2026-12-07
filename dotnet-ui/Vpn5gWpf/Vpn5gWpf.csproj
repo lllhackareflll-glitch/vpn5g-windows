@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>Vpn5gWpf</AssemblyName>
+    <RootNamespace>Vpn5gWpf</RootNamespace>
+    <Version>2.3.0</Version>
+    <AssemblyVersion>2.3.0.0</AssemblyVersion>
+    <FileVersion>2.3.0.0</FileVersion>
+    <ApplicationIcon>..\..\icon.ico</ApplicationIcon>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Description>TAHA VPN 5G — native .NET WPF UI (no WebView2, no browser). The Go engine (vpn5g.exe) is started as a child process and driven over its local HTTP API.</Description>
+  </PropertyGroup>
+  <!-- The window icon comes from the repo-root icon.ico (same artwork as the installer). -->
+  <ItemGroup>
+    <Resource Include="..\..\icon.ico" Link="icon.ico" />
+  </ItemGroup>
+</Project>

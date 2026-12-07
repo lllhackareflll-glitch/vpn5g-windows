@@ -1,0 +1,25 @@
+<Window x:Class="Vpn5gWpf.AdWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="تبلیغ" Width="440" SizeToContent="Height" MinHeight="300"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
+        FlowDirection="RightToLeft" Background="{StaticResource NeuBackgroundBrush}"
+        Icon="icon.ico">
+  <!-- Interstitial ad (free users only, same flow as the web UI):
+       the countdown runs on a DispatcherTimer; when it finishes the
+       window reports "viewed" and the pending connect is retried.
+       A tap on the link never ends the countdown. -->
+  <Border Style="{StaticResource NeuCardStyle}" Margin="16">
+    <StackPanel>
+      <Image x:Name="AdImage" MaxHeight="240" Stretch="Uniform" Visibility="Collapsed" Margin="0,0,0,12"/>
+      <TextBlock x:Name="AdText" TextWrapping="Wrap" FontSize="15" Foreground="{StaticResource NeuTextBrush}"/>
+      <Button x:Name="AdOpenButton" Content="باز کردن لینک" Style="{StaticResource NeuGhostButtonStyle}"
+              HorizontalAlignment="Center" Margin="0,12,0,0" Visibility="Collapsed" Click="AdOpenButton_Click"/>
+      <TextBlock Margin="0,16,0,0" HorizontalAlignment="Center" FontSize="14" Foreground="{StaticResource NeuMutedBrush}">
+        <Run Text="شروع اتصال تا "/><Run x:Name="AdCount" Text="10" FontWeight="Bold" Foreground="{StaticResource AccentTealBrush}"/><Run Text=" ثانیه…"/>
+      </TextBlock>
+      <TextBlock Text="برای اتصال، تبلیغ را کامل ببینید." HorizontalAlignment="Center" FontSize="12"
+                 Foreground="{StaticResource NeuMutedBrush}" Margin="0,4,0,0"/>
+    </StackPanel>
+  </Border>
+</Window>

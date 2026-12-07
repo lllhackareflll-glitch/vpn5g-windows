@@ -1,0 +1,1078 @@
+using Microsoft.Win32;
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Data;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+namespace Vpn5gWpf;
+
+// ---------------------------------------------------------------------------
+// MainWindow — the native UI. Every piece of state shown here comes from a
+// fresh /api/status (or /api/servers etc.) poll; nothing is trusted from a
+// stale local flag. All network calls run off the UI thread; the window is
+// built from cache and becomes live as data arrives (never a frozen
+// progress screen).
+// ---------------------------------------------------------------------------
+
+public partial class MainWindow : Window
+{
+    private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string RunValueName = "TAHA VPN 5G";
+    private const string LocalAppFolder = "TAHA VPN 5G";
+
+    private readonly ApiClient _api = new();
+    private readonly DispatcherTimer _pollTimer;
+    private readonly DispatcherTimer _updateCheckTimer;
+    private readonly DispatcherTimer _updateStatusTimer;
+
+    private Process? _engineProcess;
+    private bool _engineOwned;
+    private bool _engineReady;
+    private bool _quitting;
+
+    private StatusDto? _status;
+    private readonly ObservableCollection<ServerDto> _servers = new();
+    private readonly Dictionary<string, ServerDto> _serverById = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ServerDto> _serverByUri = new(StringComparer.Ordinal);
+    private bool _serversLoaded;
+    private bool _serverCacheLoaded;
+    private bool _refreshInFlight;
+    private string? _selectedServerId;
+    private string? _lastWorkingServerId;
+    private string _search = "";
+    private bool _connectInFlight;
+    private bool _adDialogOpen;
+    private string? _adServerId;
+    private string? _adId;
+    private DateTime _lastManualDisconnect = DateTime.MinValue;
+    private int _pollFailures;
+    private int _announcementSeq;
+    private bool _autoStart;
+    private bool _dismissedUpdate;
+    private bool _updateInstalling;
+    private readonly System.Windows.Forms.NotifyIcon _tray;
+    private string _currentSession = "";
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        _autoStart = ReadAutoStart();
+
+        AutoStartToggle.IsChecked = _autoStart;
+        AboutText.Text = "نسخه 2.3.0 — برنامه‌ی بومی ویندوز (WPF). بدون مرورگر و بدون نصب چیزی اضافه.";
+        UpdateSettingsText.Text = "نسخه‌ی فعلی 2.3.0 است. هر ۶۰ ثانیه خودکار بررسی می‌شود.";
+        SearchBox.Text = "جستجوی سرور یا کشور…";
+
+        // Server list: grouped (free / locked) and sorted by ping, ascending.
+        var view = CollectionViewSource.GetDefaultView(_servers);
+        view.SortDescriptions.Add(new SortDescription(nameof(ServerDto.PingMs), ListSortDirection.Ascending));
+        view.Filter = FilterServer;
+        var byGroup = new PropertyGroupDescription(nameof(ServerDto.GroupKey));
+        view.GroupDescriptions.Add(byGroup);
+        ServersList.ItemsSource = view;
+
+        // Tray icon (the WPF app owns the tray in WPF mode; the Go engine
+        // is started with VPN5G_NO_TRAY=1 so there is exactly one icon).
+        _tray = new System.Windows.Forms.NotifyIcon
+        {
+            Text = "TAHA VPN 5G",
+            Visible = true,
+            Icon = GetTrayIcon(),
+        };
+        var menu = new System.Windows.Forms.ContextMenuStrip { RightToLeft = System.Windows.Forms.RightToLeft.Yes };
+        var connectItem = new System.Windows.Forms.ToolStripMenuItem("اتصال", null, async (_, _) => await TrayConnectAsync());
+        var disconnectItem = new System.Windows.Forms.ToolStripMenuItem("قطع اتصال", null, async (_, _) => await UserDisconnectAsync("tray"));
+        var showItem = new System.Windows.Forms.ToolStripMenuItem("باز کردن برنامه", null, (_, _) => ShowWindowFromTray());
+        var quitItem = new System.Windows.Forms.ToolStripMenuItem("خروج", null, (_, _) => BeginQuit());
+        menu.Items.Add(connectItem);
+        menu.Items.Add(disconnectItem);
+        menu.Items.Add(showItem);
+        menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
+        menu.Items.Add(quitItem);
+        _tray.ContextMenuStrip = menu;
+        _tray.DoubleClick += (_, _) => ShowWindowFromTray();
+
+        _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _pollTimer.Tick += async (_, _) => await PollOnceAsync();
+        _updateCheckTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
+        _updateCheckTimer.Tick += async (_, _) => await UpdateBannerTickAsync(force: false);
+        _updateStatusTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+        _updateStatusTimer.Tick += async (_, _) => await UpdateStatusTickAsync();
+
+        Loaded += async (_, _) =>
+        {
+            AnimateEntrance();
+            await LoadServerCacheAsync();
+            await StartEngineAsync();
+            _pollTimer.Start();
+            _updateCheckTimer.Start();
+            await UpdateBannerTickAsync(force: false);
+            await RefreshAccountTabAsync();
+            await LoadProfileLinksAsync();
+            await LoadAnnouncementAsync();
+        };
+        Closing += MainWindow_Closing;
+        Closed += (_, _) =>
+        {
+            _tray.Visible = false;
+            _tray.Dispose();
+            _api.Dispose();
+        };
+    }
+
+    // ------------------------------------------------------------------ setup
+    private System.Drawing.Icon? GetTrayIcon()
+    {
+        try
+        {
+            var iconPath = Path.Combine(AppContext.BaseDirectory, "icon.ico");
+            return File.Exists(iconPath) ? new System.Drawing.Icon(iconPath) : System.Drawing.SystemIcons.Application;
+        }
+        catch
+        {
+            return System.Drawing.SystemIcons.Application;
+        }
+    }
+
+    private static bool ReadAutoStart()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: false);
+            return key?.GetValue(RunValueName) is not null;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void WriteAutoStart(bool on)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: true)
+                ?? Registry.CurrentUser.CreateSubKey(RunKeyPath);
+            var exe = Path.Combine(AppContext.BaseDirectory, "Vpn5gWpf.exe");
+            if (on)
+                key.SetValue(RunValueName, $"\"{exe}\"");
+            else
+                key.DeleteValue(RunValueName, throwOnMissingValue: false);
+        }
+        catch
+        {
+            // Registry write denied: the toggle stays as it was.
+        }
+    }
+
+    /// <summary>Servers are grouped by the Android app's section logic.</summary>
+    private bool FilterServer(object item)
+    {
+        if (item is not ServerDto s) return false;
+        if (string.IsNullOrWhiteSpace(_search)) return true;
+        var q = _search.Trim();
+        return (s.Name?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false)
+            || (s.Country?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false)
+            || (s.Protocol?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false);
+    }
+
+    private string CachePath =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), LocalAppFolder, "servers-cache.json");
+
+    private async Task LoadServerCacheAsync()
+    {
+        _serverCacheLoaded = true;
+        try
+        {
+            if (!File.Exists(CachePath)) return;
+            var json = await File.ReadAllTextAsync(CachePath).ConfigureAwait(false);
+            var list = JsonSerializer.Deserialize<List<ServerDto>>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            if (list is null) return;
+            Dispatcher.Invoke(() =>
+            {
+                foreach (var s in list)
+                    UpsertServer(s, isCacheLoad: true);
+            });
+        }
+        catch
+        {
+            // Corrupt cache: ignore and start empty; the engine fetch repopulates.
+        }
+    }
+
+    private async Task SaveServerCacheAsync()
+    {
+        try
+        {
+            var list = _servers.Where(s => !string.IsNullOrEmpty(s.Id)).ToList();
+            var dir = Path.GetDirectoryName(CachePath)!;
+            Directory.CreateDirectory(dir);
+            var json = JsonSerializer.Serialize(list);
+            await File.WriteAllTextAsync(CachePath, json).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Cache is best-effort only.
+        }
+    }
+
+    // ------------------------------------------------------------ engine start
+    private async Task StartEngineAsync()
+    {
+        SetEngineState("در حال آماده‌سازی…");
+        // Engine already running (started by the installer, or a previous
+        // session that is still alive)?
+        var config = await _api.GetConfigAsync().ConfigureAwait(false);
+        if (config is not null)
+        {
+            _engineOwned = false;
+            _engineReady = true;
+            await RefreshServersAsync().ConfigureAwait(false);
+            await RefreshPlansAsync().ConfigureAwait(false);
+            return;
+        }
+
+        // Start the engine as a child process.
+        var exe = Path.Combine(AppContext.BaseDirectory, "vpn5g.exe");
+        if (!File.Exists(exe))
+        {
+            EngineErrorBar.Visibility = Visibility.Visible;
+            SetEngineState("فایل vpn5g.exe کنار برنامه پیدا نشد.");
+            return;
+        }
+        try
+        {
+            var start = new ProcessStartInfo(exe)
+            {
+                WorkingDirectory = AppContext.BaseDirectory,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            start.Environment["VPN5G_NO_BROWSER"] = "1";
+            start.Environment["VPN5G_NO_TRAY"] = "1";
+            _engineProcess = Process.Start(start);
+            _engineOwned = true;
+        }
+        catch
+        {
+            EngineErrorBar.Visibility = Visibility.Visible;
+            SetEngineState("شروع برنامه ممکن نشد.");
+            return;
+        }
+
+        // Wait for the local API (up to 30 s), polling every 500 ms.
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (_engineProcess?.HasExited == true)
+            {
+                // The engine's own single-instance guard may have exited
+                // because another copy is already running — re-check once.
+                config = await _api.GetConfigAsync().ConfigureAwait(false);
+                if (config is not null) { _engineReady = true; _engineOwned = false; break; }
+                EngineErrorBar.Visibility = Visibility.Visible;
+                SetEngineState("برنامه زودتر از موعد بسته شد.");
+                return;
+            }
+            config = await _api.GetConfigAsync().ConfigureAwait(false);
+            if (config is not null) { _engineReady = true; break; }
+            await Task.Delay(500).ConfigureAwait(false);
+        }
+        if (!_engineReady)
+        {
+            EngineErrorBar.Visibility = Visibility.Visible;
+            SetEngineState("برنامه پاسخ نمی‌دهد.");
+            return;
+        }
+        await RefreshServersAsync().ConfigureAwait(false);
+        await RefreshPlansAsync().ConfigureAwait(false);
+    }
+
+    private void SetEngineState(string text)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            StatusBarText.Text = text;
+        });
+    }
+
+    // --------------------------------------------------------------- polling
+    private bool _pollInFlight;
+    private async Task PollOnceAsync()
+    {
+        if (_pollInFlight || !_engineReady) return;
+        _pollInFlight = true;
+        try
+        {
+            var status = await _api.GetStatusAsync().ConfigureAwait(false);
+            if (status is null)
+            {
+                _pollFailures++;
+                if (_pollFailures >= 3)
+                {
+                    EngineErrorBar.Visibility = Visibility.Visible;
+                    StatusBarText.Text = "ارتباط با برنامه قطع شد.";
+                }
+                return;
+            }
+            _pollFailures = 0;
+            EngineErrorBar.Visibility = Visibility.Collapsed;
+            _status = status;
+            Dispatcher.Invoke(() => RenderStatus(status));
+            if (status.Connected && !string.IsNullOrEmpty(status.ServerId))
+                _lastWorkingServerId = status.ServerId;
+
+            if (_servers.Count == 0 || _serversLoaded == false)
+                await RefreshServersAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _pollInFlight = false;
+        }
+    }
+
+    private void RenderStatus(StatusDto s)
+    {
+        if (s.Connected)
+        {
+            StatusText.Text = "متصل";
+            PowerButton.Background = new SolidColorBrush(Color.FromRgb(0x1E, 0xA0, 0x8E));
+            StatusDot.Fill = new SolidColorBrush(Color.FromRgb(0x1E, 0xA0, 0x8E));
+            var name = string.IsNullOrWhiteSpace(s.ServerName) ? "" : s.ServerName;
+            var country = string.IsNullOrWhiteSpace(s.Country) ? "" : " — " + s.Country;
+            ServerLine.Text = string.IsNullOrWhiteSpace(name)
+                ? $"متصل به سرور {s.ServerId}"
+                : $"متصل: {name}{country}";
+            SpeedsPanel.Visibility = s.SpeedsAvailable ? Visibility.Visible : Visibility.Collapsed;
+            SpeedDown.Text = FormatSpeed(s.DownBps);
+            SpeedUp.Text = FormatSpeed(s.UpBps);
+            StatusBarSpeeds.Text = s.SpeedsAvailable ? $"⬇ {FormatSpeed(s.DownBps)}  ⬆ {FormatSpeed(s.UpBps)}" : "";
+            CountdownPanel.Visibility = s.RemainingSeconds is not null ? Visibility.Visible : Visibility.Collapsed;
+            if (s.RemainingSeconds is not null)
+                CountdownTime.Text = TimeSpan.FromSeconds(s.RemainingSeconds.Value).ToString(@"mm\:ss");
+            UnlimitedNote.Visibility = s.Unlimited ? Visibility.Visible : Visibility.Collapsed;
+            StatusBarText.Text = "متصل" + (string.IsNullOrWhiteSpace(name) ? "" : " — " + name);
+        }
+        else
+        {
+            StatusText.Text = "قطع است";
+            PowerButton.Background = new SolidColorBrush(Color.FromRgb(0xCB, 0xD5, 0xE1));
+            StatusDot.Fill = new SolidColorBrush(Color.FromRgb(0x94, 0xA3, 0xB8));
+            ServerLine.Text = _selectedServerId is not null
+                ? "سرور انتخاب شده — برای اتصال دکمه را بزنید"
+                : "سروری انتخاب نشده — از تب سرورها یکی را انتخاب کنید";
+            SpeedsPanel.Visibility = Visibility.Collapsed;
+            CountdownPanel.Visibility = Visibility.Collapsed;
+            UnlimitedNote.Visibility = Visibility.Collapsed;
+            StatusBarSpeeds.Text = "";
+            StatusBarText.Text = "قطع است — از تب سرورها یک سرور را انتخاب کنید";
+        }
+    }
+
+    private static string FormatSpeed(long bps)
+    {
+        if (bps <= 0) return "0 B/s";
+        double v = bps / 8.0;
+        string[] units = { "B/s", "KB/s", "MB/s", "GB/s" };
+        int i = 0;
+        while (v >= 1024 && i < units.Length - 1) { v /= 1024; i++; }
+        return v >= 100 ? $"{v:F0} {units[i]}" : $"{v:F1} {units[i]}";
+    }
+
+    // ------------------------------------------------------------ server list
+    private async Task RefreshServersAsync()
+    {
+        if (_refreshInFlight) return;
+        _refreshInFlight = true;
+        try
+        {
+            var res = await _api.GetServersAsync().ConfigureAwait(false);
+            if (res is null) return; // failed fetch: keep the stored list (never shrink)
+            Dispatcher.Invoke(() =>
+            {
+                foreach (var s in res.Servers)
+                    UpsertServer(s, isCacheLoad: false);
+                _serversLoaded = true;
+                ServersCountText.Text = res.Refreshing
+                    ? $"{_servers.Count} سرور — در حال بروزرسانی…"
+                    : $"{_servers.Count} سرور — آخرین بروزرسانی {FormatUpdatedAt(res.UpdatedAt)}";
+                _ = SaveServerCacheAsync();
+            });
+        }
+        finally
+        {
+            _refreshInFlight = false;
+        }
+    }
+
+    private static string FormatUpdatedAt(string? updatedAt)
+    {
+        if (string.IsNullOrWhiteSpace(updatedAt)) return "—";
+        if (DateTimeOffset.TryParse(updatedAt, out var t))
+            return t.LocalDateTime.ToString("HH:mm");
+        return updatedAt;
+    }
+
+    /// <summary>
+    /// Merge, never replace: a server already in the list keeps its row
+    /// (fresh ping / free / allowed overwrite in place via INPC); a new
+    /// server is appended; nothing is ever removed by a refresh.
+    /// </summary>
+    private void UpsertServer(ServerDto fresh, bool isCacheLoad)
+    {
+        ServerDto? existing = null;
+        if (!string.IsNullOrEmpty(fresh.Id) && _serverById.TryGetValue(fresh.Id, out var byId))
+            existing = byId;
+        else if (!string.IsNullOrEmpty(fresh.Uri) && _serverByUri.TryGetValue(fresh.Uri, out var byUri))
+            existing = byUri;
+
+        if (existing is not null)
+        {
+            if (fresh.PingMs > 0) existing.PingMs = fresh.PingMs;
+            existing.Free = fresh.Free;
+            existing.Allowed = fresh.Allowed;
+            if (!string.IsNullOrWhiteSpace(fresh.Name)) existing.Name = fresh.Name;
+            if (!string.IsNullOrWhiteSpace(fresh.Country)) existing.Country = fresh.Country;
+            if (!string.IsNullOrWhiteSpace(fresh.Protocol)) existing.Protocol = fresh.Protocol;
+            return;
+        }
+        _servers.Add(fresh);
+        if (!string.IsNullOrEmpty(fresh.Id)) _serverById[fresh.Id] = fresh;
+        if (!string.IsNullOrEmpty(fresh.Uri)) _serverByUri[fresh.Uri] = fresh;
+    }
+
+    // ------------------------------------------------------- connect/disconnect
+    private async void PowerButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_status?.Connected == true)
+        {
+            await UserDisconnectAsync("power");
+            return;
+        }
+        var id = _selectedServerId ?? _lastWorkingServerId;
+        await TryConnectAsync(id);
+    }
+
+    private async Task TrayConnectAsync()
+    {
+        // Tray connect: if the user already disconnected manually (less than
+        // 5 s ago), do nothing — manual disconnect must stick.
+        if ((DateTime.UtcNow - _lastManualDisconnect).TotalSeconds < 5) return;
+        var result = await _api.ConnectAsync(_selectedServerId ?? _lastWorkingServerId).ConfigureAwait(false);
+        if (result.Ok) return;
+        if (result.Error == "ad_required" && result.Ad is not null)
+        {
+            Dispatcher.Invoke(() =>
+            {
+                _adServerId = _selectedServerId ?? _lastWorkingServerId;
+                ShowAdDialog(result.Ad!, result.DurationSeconds);
+            });
+            return;
+        }
+        // Any other failure: show the window with the error (never silent).
+        Dispatcher.Invoke(() =>
+        {
+            ShowWindowFromTray();
+            HomeErrorText.Text = result.Error switch
+            {
+                "vip" => "این سرور ویژه است؛ از طریق ربات اشتراک بخرید.",
+                _ => "اتصال ناموفق بود؛ سرور دیگری را امتحان کنید.",
+            };
+            HomeErrorText.Visibility = Visibility.Visible;
+        });
+    }
+
+    private async Task TryConnectAsync(string? serverId)
+    {
+        if (_connectInFlight) return;
+        _connectInFlight = true;
+        HomeErrorText.Visibility = Visibility.Collapsed;
+        try
+        {
+            var result = await _api.ConnectAsync(serverId).ConfigureAwait(false);
+            if (result.Ok)
+            {
+                _selectedServerId = serverId;
+                return;
+            }
+            if (result.Error == "ad_required" && result.Ad is not null)
+            {
+                Dispatcher.Invoke(() =>
+                {
+                    _adServerId = serverId;
+                    ShowAdDialog(result.Ad!, result.DurationSeconds);
+                });
+                return;
+            }
+            if (result.Error == "vip")
+            {
+                Dispatcher.Invoke(() =>
+                {
+                    VipNote.Visibility = Visibility.Visible;
+                    HomeErrorText.Text = "این سرور VIP است.";
+                    HomeErrorText.Visibility = Visibility.Visible;
+                });
+                return;
+            }
+            // Other failure: fall back once to the last working server.
+            if (_lastWorkingServerId is not null && _lastWorkingServerId != serverId)
+            {
+                var retry = await _api.ConnectAsync(_lastWorkingServerId).ConfigureAwait(false);
+                if (retry.Ok)
+                {
+                    Dispatcher.Invoke(() =>
+                    {
+                        HomeErrorText.Text = "اتصال به سرور جدید ناموفق بود؛ به سرور قبلی برگشتید.";
+                        HomeErrorText.Visibility = Visibility.Visible;
+                    });
+                    return;
+                }
+            }
+            Dispatcher.Invoke(() =>
+            {
+                HomeErrorText.Text = "اتصال ناموفق بود؛ سرور دیگری را امتحان کنید.";
+                HomeErrorText.Visibility = Visibility.Visible;
+            });
+        }
+        finally
+        {
+            _connectInFlight = false;
+        }
+    }
+
+    private void ShowAdDialog(AdDto ad, int durationSeconds)
+    {
+        if (_adDialogOpen) return;
+        _adDialogOpen = true;
+        _adId = ad.Id;
+        var dlg = new AdWindow(_api, ad, durationSeconds) { Owner = this };
+        dlg.Completed += async (_, _) =>
+        {
+            _adDialogOpen = false;
+            if (_adId is not null) await _api.AdsViewedAsync(_adId).ConfigureAwait(false);
+            await TryConnectAsync(_adServerId).ConfigureAwait(false);
+        };
+        dlg.Cancelled += (_, _) => { _adDialogOpen = false; };
+        dlg.Show();
+    }
+
+    /// <summary>
+    /// Manual disconnect: sets the stick flag synchronously so nothing
+    /// auto-reconnects afterwards (no watchdog, no tray reconnect).
+    /// </summary>
+    private async Task UserDisconnectAsync(string source)
+    {
+        _lastManualDisconnect = DateTime.UtcNow;
+        await _api.DisconnectAsync().ConfigureAwait(false);
+        Dispatcher.Invoke(() =>
+        {
+            HomeErrorText.Visibility = Visibility.Collapsed;
+            StatusText.Text = "قطع است";
+        });
+    }
+
+    // ----------------------------------------------------------------- servers UI
+    private void ServersList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (ServersList.SelectedItem is not ServerDto s) return;
+        VipNote.Visibility = Visibility.Collapsed;
+        if (!s.Allowed)
+        {
+            VipNote.Visibility = Visibility.Visible;
+            ServersList.SelectedItem = null;
+            return;
+        }
+        _selectedServerId = s.Id;
+        if (_status?.Connected == true)
+        {
+            // Switch server: connect to the new one; TryConnectAsync falls
+            // back to the previous working server on failure.
+            _ = TryConnectAsync(s.Id);
+        }
+    }
+
+    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (SearchBox.Text == "جستجوی سرور یا کشور…") return;
+        _search = SearchBox.Text;
+        CollectionViewSource.GetDefaultView(_servers).Refresh();
+    }
+
+    private async void RefreshServersButton_Click(object sender, RoutedEventArgs e)
+        => await RefreshServersAsync();
+
+    private async void GiftOpenButton_Click(object sender, RoutedEventArgs e)
+    {
+        GiftBox.Visibility = GiftBox.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+        if (GiftBox.Visibility == Visibility.Visible) GiftCodeInput.Focus();
+    }
+
+    private async void GiftRedeemButton_Click(object sender, RoutedEventArgs e)
+    {
+        var code = GiftCodeInput.Text.Trim();
+        if (string.IsNullOrWhiteSpace(code)) return;
+        var res = await _api.RedeemAsync(code).ConfigureAwait(false);
+        Dispatcher.Invoke(async () =>
+        {
+            if (res.Ok)
+            {
+                GiftMsg.Text = "کد فعال شد ✅";
+                GiftMsg.Visibility = Visibility.Visible;
+                GiftError.Visibility = Visibility.Collapsed;
+                await RefreshAccountTabAsync();
+            }
+            else
+            {
+                GiftError.Text = "کد نامعتبر است یا قبلاً استفاده شده.";
+                GiftError.Visibility = Visibility.Visible;
+                GiftMsg.Visibility = Visibility.Collapsed;
+            }
+        });
+    }
+
+    // ------------------------------------------------------------ premium tab
+    private async Task RefreshPlansAsync()
+    {
+        var res = await _api.GetPlansAsync().ConfigureAwait(false);
+        if (res is null) return;
+        Dispatcher.Invoke(() =>
+        {
+            PlansList.ItemsSource = res.Plans;
+            PlansEmptyText.Visibility = res.Plans.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        });
+    }
+
+    private async Task RefreshAccountTabAsync()
+    {
+        var sub = await _api.GetSubscriptionAsync().ConfigureAwait(false);
+        if (sub is null) return;
+        Dispatcher.Invoke(() =>
+        {
+            var signedIn = sub.SignedIn;
+            AuthSignedInPanel.Visibility = signedIn ? Visibility.Visible : Visibility.Collapsed;
+            AuthFormPanel.Visibility = signedIn ? Visibility.Collapsed : Visibility.Visible;
+            if (signedIn) AuthEmailText.Text = sub.Email ?? "";
+            AuthSubText.Text = sub.Subscriber
+                ? $"اشتراک ویژه تا {sub.RemainingDays} روز دیگر فعال است."
+                : sub.Gift ? "اشتراک هدیه فعال است." : "اشتراک فعالی ندارید.";
+            SubStatusText.Text = sub.Subscriber
+                ? $"شما مشترک ویژه هستید — {sub.RemainingDays} روز باقی مانده."
+                : sub.Gift
+                    ? "اشتراک هدیه فعال است."
+                    : "شما مشترک نیستید. با خرید اشتراک، همه‌ی سرورها باز می‌شود و محدودیت ۳۰ دقیقه‌ای حذف می‌شود.";
+            if (sub.VolumeLimited)
+            {
+                VolumeBlock.Visibility = Visibility.Visible;
+                VolTotal.Text = sub.VolumeGb is not null ? $"{sub.VolumeGb:0.##} گیگابایت" : "—";
+                VolUsed.Text = $"{sub.UsedGb:0.##} گیگابایت";
+                VolRemaining.Text = sub.RemainingGb is not null ? $"{sub.RemainingGb:0.##} گیگابایت" : "—";
+                VolFill.Value = sub.UsagePercent ?? 0;
+                VolNote.Text = sub.VolumeExceeded ? "حجم شما تمام شده است." : "حجم شما به‌روز است.";
+            }
+            else
+            {
+                VolumeBlock.Visibility = Visibility.Collapsed;
+            }
+        });
+    }
+
+    private async void RedeemButton_Click(object sender, RoutedEventArgs e)
+    {
+        var code = RedeemCodeInput.Text.Trim();
+        if (string.IsNullOrWhiteSpace(code)) return;
+        var res = await _api.RedeemAsync(code).ConfigureAwait(false);
+        Dispatcher.Invoke(async () =>
+        {
+            if (res.Ok)
+            {
+                RedeemMsg.Text = "اشتراک فعال شد ✅";
+                RedeemMsg.Visibility = Visibility.Visible;
+                RedeemError.Visibility = Visibility.Collapsed;
+                await RefreshAccountTabAsync();
+            }
+            else
+            {
+                RedeemError.Text = "کد نامعتبر است یا قبلاً استفاده شده.";
+                RedeemError.Visibility = Visibility.Visible;
+                RedeemMsg.Visibility = Visibility.Collapsed;
+            }
+        });
+    }
+
+    private void PlanBuyButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button b || b.Tag is not string url || string.IsNullOrWhiteSpace(url)) return;
+        OpenUrl(url);
+    }
+
+    // ------------------------------------------------------------ account tab
+    private async void LoginButton_Click(object sender, RoutedEventArgs e)
+    {
+        var email = AuthEmailInput.Text.Trim();
+        var pass = AuthPasswordInput.Password;
+        if (string.IsNullOrWhiteSpace(email) || string.IsNullOrWhiteSpace(pass)) return;
+        var res = await _api.LoginAsync(email, pass).ConfigureAwait(false);
+        Dispatcher.Invoke(async () =>
+        {
+            if (res.Ok)
+            {
+                AuthOkText.Text = "ورود انجام شد ✅";
+                AuthOkText.Visibility = Visibility.Visible;
+                AuthErrorText.Visibility = Visibility.Collapsed;
+                await RefreshAccountTabAsync();
+            }
+            else
+            {
+                AuthErrorText.Text = res.Error == "invalid_password"
+                    ? "ایمیل یا رمز عبور اشتباه است."
+                    : "ورود انجام نشد؛ دوباره تلاش کنید.";
+                AuthErrorText.Visibility = Visibility.Visible;
+            }
+        });
+    }
+
+    private async void SignupButton_Click(object sender, RoutedEventArgs e)
+    {
+        var email = AuthEmailInput.Text.Trim();
+        var pass = AuthPasswordInput.Password;
+        if (string.IsNullOrWhiteSpace(email) || string.IsNullOrWhiteSpace(pass)) return;
+        var res = await _api.SignupAsync(email, pass).ConfigureAwait(false);
+        Dispatcher.Invoke(async () =>
+        {
+            if (res.Ok)
+            {
+                AuthOkText.Text = "ثبت‌نام انجام شد ✅";
+                AuthOkText.Visibility = Visibility.Visible;
+                AuthErrorText.Visibility = Visibility.Collapsed;
+                await RefreshAccountTabAsync();
+            }
+            else
+            {
+                AuthErrorText.Text = res.Error == "email_exists"
+                    ? "این ایمیل قبلاً ثبت شده است؛ وارد شوید."
+                    : "ثبت‌نام انجام نشد؛ دوباره تلاش کنید.";
+                AuthErrorText.Visibility = Visibility.Visible;
+            }
+        });
+    }
+
+    private async void ForgotButton_Click(object sender, RoutedEventArgs e)
+    {
+        var email = AuthEmailInput.Text.Trim();
+        if (string.IsNullOrWhiteSpace(email))
+        {
+            AuthErrorText.Text = "اول ایمیل خود را وارد کنید.";
+            AuthErrorText.Visibility = Visibility.Visible;
+            return;
+        }
+        var res = await _api.RecoverAsync(email).ConfigureAwait(false);
+        Dispatcher.Invoke(() =>
+        {
+            if (res.Ok)
+            {
+                AuthOkText.Text = "اگر ایمیل وجود داشته باشد، پیام بازیابی ارسال شد.";
+                AuthOkText.Visibility = Visibility.Visible;
+                AuthErrorText.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                AuthErrorText.Text = "ارسال پیام بازیابی انجام نشد.";
+                AuthErrorText.Visibility = Visibility.Visible;
+            }
+        });
+    }
+
+    private async void LogoutButton_Click(object sender, RoutedEventArgs e)
+    {
+        await _api.LogoutAsync().ConfigureAwait(false);
+        await RefreshAccountTabAsync().ConfigureAwait(false);
+    }
+
+    private async Task LoadProfileLinksAsync()
+    {
+        var links = await _api.GetProfileLinksAsync().ConfigureAwait(false);
+        var items = new List<ProfileLinkDto>();
+        foreach (var l in links)
+        {
+            if (l.ComingSoon || string.IsNullOrWhiteSpace(l.Url)) continue;
+            items.Add(l);
+        }
+        items.Add(new ProfileLinkDto { LabelFa = "وب‌سایت", Url = "https://vpn5g.surge.sh" });
+        items.Add(new ProfileLinkDto { LabelFa = "ربات تلگرام", Url = "https://t.me/VPN5G_IRBot" });
+        items.Add(new ProfileLinkDto { LabelFa = "کانال", Url = "https://t.me/VPNCRACKNET" });
+        Dispatcher.Invoke(() => ProfileLinksList.ItemsSource = items);
+    }
+
+    private void ProfileLinkButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button b || b.Tag is not string url) return;
+        OpenUrl(url);
+    }
+
+    // ---------------------------------------------------------------- update
+    private async Task UpdateBannerTickAsync(bool force)
+    {
+        if (_dismissedUpdate || _updateInstalling) return;
+        var snap = await _api.CheckUpdateAsync(force).ConfigureAwait(false);
+        if (snap is null) return;
+        Dispatcher.Invoke(() =>
+        {
+            UpdateSettingsText.Text = snap.UpdateAvailable
+                ? $"نسخه‌ی جدید {snap.LatestVersion} موجود است."
+                : "نسخه‌ی فعلی 2.3.0 است؛ جدیدترین نسخه را دارید.";
+            if (snap.UpdateAvailable)
+            {
+                UpdateBanner.Visibility = Visibility.Visible;
+                UpdateVersionText.Text = snap.LatestVersion ?? "";
+            }
+        });
+    }
+
+    private async Task UpdateStatusTickAsync()
+    {
+        if (!_updateInstalling) return;
+        var snap = await _api.GetUpdateStatusAsync().ConfigureAwait(false);
+        if (snap is null) return;
+        Dispatcher.Invoke(() =>
+        {
+            if (snap.State == "downloaded")
+            {
+                UpdateProgressPanel.Visibility = Visibility.Collapsed;
+                UpdateProgressText.Text = "";
+                UpdateButton.Content = "نصب بروزرسانی";
+                UpdateButton.IsEnabled = true;
+                _updateInstalling = false;
+                return;
+            }
+            if (snap.State == "failed")
+            {
+                UpdateErrorText.Text = snap.Error ?? "بروزرسانی ناموفق بود.";
+                UpdateErrorText.Visibility = Visibility.Visible;
+                UpdateButton.IsEnabled = true;
+                _updateInstalling = false;
+                return;
+            }
+            if (snap.State == "downloading" && snap.Total > 0)
+            {
+                UpdateProgressPanel.Visibility = Visibility.Visible;
+                var pct = (int)(snap.Downloaded * 100 / snap.Total);
+                UpdateProgressBar.Value = pct;
+                UpdateProgressText.Text = $"{pct}٪ — {(snap.Downloaded / 1024 / 1024):0.0} از {(snap.Total / 1024 / 1024):0.0} مگابایت";
+            }
+        });
+    }
+
+    private async void UpdateButton_Click(object sender, RoutedEventArgs e)
+    {
+        var state = (await _api.GetUpdateStatusAsync().ConfigureAwait(false))?.State;
+        if (state == "downloaded")
+        {
+            var (ok, err) = await _api.UpdateApplyAsync().ConfigureAwait(false);
+            if (ok)
+            {
+                // The updater replaces Vpn5gWpf.exe; close so it can extract.
+                _ = Task.Delay(1000).ContinueWith(_ => Dispatcher.Invoke(() => BeginQuit()));
+            }
+            else
+            {
+                Dispatcher.Invoke(() =>
+                {
+                    UpdateErrorText.Text = err ?? "نصب بروزرسانی ناموفق بود.";
+                    UpdateErrorText.Visibility = Visibility.Visible;
+                });
+            }
+            return;
+        }
+        _updateInstalling = true;
+        UpdateButton.IsEnabled = false;
+        UpdateProgressPanel.Visibility = Visibility.Visible;
+        UpdateProgressText.Text = "در حال دانلود…";
+        var (dlOk, dlErr) = await _api.UpdateDownloadAsync().ConfigureAwait(false);
+        if (!dlOk)
+        {
+            _updateInstalling = false;
+            Dispatcher.Invoke(() =>
+            {
+                UpdateErrorText.Text = dlErr ?? "دانلود بروزرسانی ناموفق بود.";
+                UpdateErrorText.Visibility = Visibility.Visible;
+                UpdateButton.IsEnabled = true;
+            });
+            return;
+        }
+        _updateStatusTimer.Start();
+    }
+
+    private void UpdateDismissButton_Click(object sender, RoutedEventArgs e)
+    {
+        _dismissedUpdate = true;
+        UpdateBanner.Visibility = Visibility.Collapsed;
+    }
+
+    // ------------------------------------------------------------- announcement
+    private async Task LoadAnnouncementAsync()
+    {
+        var ann = await _api.GetAnnouncementAsync().ConfigureAwait(false);
+        if (ann is null || string.IsNullOrWhiteSpace(ann.Text)) return;
+        var seq = ++_announcementSeq;
+        Dispatcher.Invoke(() =>
+        {
+            if (seq != _announcementSeq) return;
+            AnnouncementText.Text = ann.Text;
+            AnnouncementText.Tag = ann.LinkUrl;
+            AnnouncementBar.Visibility = Visibility.Visible;
+        });
+    }
+
+    private void AnnouncementText_Click(object sender, RoutedEventArgs e)
+    {
+        if (AnnouncementText.Tag is string url && !string.IsNullOrWhiteSpace(url))
+            OpenUrl(url);
+    }
+
+    private void AnnouncementCloseButton_Click(object sender, RoutedEventArgs e)
+    {
+        AnnouncementBar.Visibility = Visibility.Collapsed;
+        _announcementSeq++;
+    }
+
+    // ---------------------------------------------------------------- settings
+    private void AutoStartToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ToggleButton t) return;
+        _autoStart = t.IsChecked == true;
+        WriteAutoStart(_autoStart);
+    }
+
+    private async void CheckUpdateButton_Click(object sender, RoutedEventArgs e)
+    {
+        _dismissedUpdate = false;
+        UpdateBanner.Visibility = Visibility.Collapsed;
+        await UpdateBannerTickAsync(force: true);
+        UpdateSettingsText.Text = UpdateBanner.Visibility == Visibility.Visible
+            ? UpdateSettingsText.Text
+            : "نسخه‌ی فعلی 2.3.0 است؛ جدیدترین نسخه را دارید.";
+    }
+
+    private void OpenFolderButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo("explorer.exe", AppContext.BaseDirectory) { UseShellExecute = true });
+        }
+        catch
+        {
+            // Explorer unavailable: ignore.
+        }
+    }
+
+    private void OpenUrlButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button b || b.Tag is not string url) return;
+        OpenUrl(url);
+    }
+
+    private void OpenBotButton_Click(object sender, RoutedEventArgs e)
+        => OpenUrl("https://t.me/VPN5G_IRBot");
+
+    private void EngineRetryButton_Click(object sender, RoutedEventArgs e)
+    {
+        EngineErrorBar.Visibility = Visibility.Collapsed;
+        _ = StartEngineAsync();
+    }
+
+    private void MainTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (MainTabs.SelectedItem is not TabItem tab) return;
+        var header = tab.Header?.ToString();
+        if (header == "ویژه") _ = RefreshAccountTabAsync();
+        if (header == "حساب") _ = RefreshAccountTabAsync();
+        if (header == "سرورها") _ = RefreshServersAsync();
+        if (header == "خانه") _ = LoadAnnouncementAsync();
+    }
+
+    // ------------------------------------------------------------------ tray
+    private void ShowWindowFromTray()
+    {
+        Dispatcher.Invoke(() =>
+        {
+            Show();
+            WindowState = WindowState.Normal;
+            Activate();
+        });
+    }
+
+    private void MainWindow_Closing(object? sender, CancelEventArgs e)
+    {
+        if (_quitting) return;
+        // Close = quit (the window is the app). Cancel the first close,
+        // tell the engine to quit, then close for real after a short delay.
+        e.Cancel = true;
+        BeginQuit();
+    }
+
+    private void BeginQuit()
+    {
+        if (_quitting) return;
+        _quitting = true;
+        Hide();
+        _ = Task.Run(async () =>
+        {
+            if (_engineOwned)
+            {
+                await _api.QuitAsync().ConfigureAwait(false);
+                try { await Task.Delay(800).ConfigureAwait(false); } catch { }
+            }
+            Dispatcher.Invoke(() => Close());
+        });
+    }
+
+    // ----------------------------------------------------------- entrance anim
+    private void AnimateEntrance()
+    {
+        // Staggered fade + rise (400 ms, 100 ms apart), matching the
+        // Android motion spec (tween 400 ms + 100 ms delay per element).
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var children = new FrameworkElement[] { MainTabs, VersionText };
+        var index = 0;
+        foreach (var el in children)
+        {
+            var translate = new TranslateTransform { Y = 12 };
+            el.RenderTransform = translate;
+            el.Opacity = 0;
+            var delay = index * 100;
+            var opacityAnim = new System.Windows.Media.Animation.DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(400))
+            {
+                BeginTime = TimeSpan.FromMilliseconds(delay),
+                EasingFunction = ease,
+            };
+            var yAnim = new System.Windows.Media.Animation.DoubleAnimation(12, 0, TimeSpan.FromMilliseconds(400))
+            {
+                BeginTime = TimeSpan.FromMilliseconds(delay),
+                EasingFunction = ease,
+            };
+            el.BeginAnimation(OpacityProperty, opacityAnim);
+            translate.BeginAnimation(TranslateTransform.YProperty, yAnim);
+            index++;
+        }
+    }
+
+    // ------------------------------------------------------------------ utils
+    private static void OpenUrl(string url)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch
+        {
+            // No browser registered / bad URL: ignore.
+        }
+    }
+}
