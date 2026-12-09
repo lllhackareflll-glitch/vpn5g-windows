@@ -25,6 +25,19 @@ func exeDir() (string, error) {
 	return filepath.Dir(exe), nil
 }
 
+// xrayConfigDir returns a user-writable directory for the generated
+// xray config. The app runs unelevated, so the exe dir (e.g.
+// C:\Program Files\TAHA VPN 5G) is not writable for a standard user:
+// writing xray-config.json there fails and connect dies before xray
+// ever starts (and no %TEMP%\vpn5g-xray.log is created either, since
+// the log file is only created after the config write).
+func xrayConfigDir() string {
+	if local := os.Getenv("LOCALAPPDATA"); local != "" {
+		return filepath.Join(local, "TAHA VPN 5G")
+	}
+	return os.TempDir()
+}
+
 func (r *xrayRunner) start(outbound map[string]any) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -39,7 +52,11 @@ func (r *xrayRunner) start(outbound map[string]any) error {
 	if _, err := os.Stat(xrayPath); err != nil {
 		return fmt.Errorf("xray.exe not found next to vpn5g.exe (%s): %w", xrayPath, err)
 	}
-	cfgPath := filepath.Join(dir, "xray-config.json")
+	cfgDir := xrayConfigDir()
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		return fmt.Errorf("create xray config dir: %w", err)
+	}
+	cfgPath := filepath.Join(cfgDir, "xray-config.json")
 	if err := writeXrayConfig(cfgPath, outbound); err != nil {
 		return fmt.Errorf("write xray config: %w", err)
 	}
