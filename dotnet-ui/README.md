@@ -1,4 +1,4 @@
-# VPN 5G — WPF desktop app (v2.3.0)
+# VPN 5G — WPF desktop app (v1.1.44)
 
 Native .NET 8 WPF replacement for the old WebView2 launcher (`launcher/vpn5g-ui.cpp`).
 The Go tunnel engine (`vpn5g.exe` + `xray.exe`) is unchanged: this app starts it
@@ -89,7 +89,7 @@ artifact `vpn5g-wpf`; the installer job ships it as the main entry.
 
 ## Files
 
-- `Vpn5gWpf.csproj` — net8.0-windows, UseWPF + UseWindowsForms, Version 2.3.0.
+- `Vpn5gWpf.csproj` — net8.0-windows, UseWPF + UseWindowsForms, Version 1.1.44.
 - `App.xaml` / `App.xaml.cs` — design system, single-instance mutex, fa-IR culture.
 - `ApiClient.cs` — HttpClient + all DTOs (ServerDto implements INotifyPropertyChanged).
 - `MainWindow.xaml` / `MainWindow.xaml.cs` — the five tabs, engine lifecycle, polling, connect/fallback, merge, ads, auth, update, tray, close.

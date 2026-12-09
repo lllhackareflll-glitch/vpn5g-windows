@@ -9,7 +9,8 @@
 ;      installer/staging/;
 ;   4. ISCC compiles this script into "TAHA VPN 5G Setup.exe".
 ;
-; v2.3.0: the UI is the native .NET WPF app (Vpn5gWpf.exe) — no WebView2,
+; v1.1.44: renumbered from 2.3.0 to match the Android 1.1.x series
+; (Android is at 1.1.43). The UI is the native .NET WPF app (Vpn5gWpf.exe) — no WebView2,
 ; no browser, nothing extra to install. The old C++ launcher
 ; (launcher/vpn5g-ui.cpp) stays in the repo for history but is NOT
 ; shipped anymore. The Go engine (vpn5g.exe + xray.exe) is unchanged
@@ -35,7 +36,7 @@
 ;
 ; This file must stay UTF-8 with BOM so the Persian text survives.
 
-#define AppVersion "2.3.0"
+#define AppVersion "1.1.44"
 #define AppName "TAHA VPN 5G"
 #define ExtensionID "piknplkcmlhcmpngpjobbcflldoeailb"
 
@@ -355,6 +356,7 @@ begin
   GuideMemo.Width := GuidePage.SurfaceWidth;
   GuideMemo.Height := GuidePage.SurfaceHeight - 36;
   GuideMemo.ReadOnly := True;
+  GuideMemo.Anchors := [akLeft, akTop, akRight, akBottom];
   GuideMemo.WordWrap := True;
   GuideMemo.ScrollBars := ssVertical;
   GuideMemo.Text := ExpandConstant('{cm:GuideText}');
@@ -364,13 +366,20 @@ begin
   GuideCheck.Left := 0;
   GuideCheck.Top := GuidePage.SurfaceHeight - 28;
   GuideCheck.Width := GuidePage.SurfaceWidth;
+  GuideCheck.Anchors := [akLeft, akRight, akBottom];
   GuideCheck.Caption := ExpandConstant('{cm:GuideCheck}');
 end;
 
 procedure InitializeWizard();
 begin
-  BuildGuidePage();
+  { Footer FIRST: it shrinks the wizard notebook by 32 px. The guide
+    page must be built after that shrink, otherwise the checkbox placed
+    at SurfaceHeight-28 ends up below the visible page (v2.3.0 bug:
+    the tick box was invisible while Next stayed blocked on it, so the
+    install could not continue). Anchors keep both controls correct if
+    the surface is ever resized again. }
   BuildFooter();
+  BuildGuidePage();
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;

@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	appVersion     = "v2.3.0"
+	appVersion     = "v1.1.44"
 	proxyPort      = 10809
 	uiPort         = 17890
 	sessionMinutes = 30
@@ -89,7 +89,7 @@ func main() {
 	// System tray (Windows only; a no-op elsewhere). The tray owns the
 	// process lifetime on Windows: choosing Quit there stops the tunnel
 	// and exits. The UI stays available at 127.0.0.1:17890.
-	// In WPF mode (v2.3.0) the WPF app owns the tray and starts the
+	// In WPF mode (v1.1.44) the WPF app owns the tray and starts the
 	// engine with VPN5G_NO_TRAY=1, so the Go tray is skipped and there
 	// is exactly one tray icon.
 	var trayQuit chan struct{}
