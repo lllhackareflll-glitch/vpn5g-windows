@@ -6,13 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 )
 
 // parseLink parses a VLESS / VMess / Trojan / Shadowsocks share link into a
 // ServerEntry. Country is derived from the remark's flag emoji or name.
+// Validation fields (UUID, security, SNI, Reality keys, network, ...) are
+// filled in too — validator.go drops links the core would refuse.
 func parseLink(raw string) (*ServerEntry, error) {
 	raw = strings.TrimSpace(raw)
 	u, err := url.Parse(raw)
@@ -20,6 +21,7 @@ func parseLink(raw string) (*ServerEntry, error) {
 		return nil, err
 	}
 	remark, _ := url.PathUnescape(u.Fragment)
+	countryCode := countryCodeFromRemark(remark)
 
 	switch strings.ToLower(u.Scheme) {
 	case "vless", "trojan":
@@ -28,14 +30,47 @@ func parseLink(raw string) (*ServerEntry, error) {
 		if host == "" || port == 0 {
 			return nil, errors.New("missing host/port")
 		}
+		q := u.Query()
+		security := firstNonEmpty(q.Get("security"), "none")
+		if strings.ToLower(u.Scheme) == "trojan" && q.Get("security") == "" {
+			security = "tls"
+		}
+		password, _ := u.User.Password()
+		if password == "" {
+			password = u.User.Username()
+		}
+		network := firstNonEmpty(q.Get("type"), "tcp")
+		serviceName := ""
+		if strings.ToLower(network) == "grpc" {
+			serviceName = q.Get("path")
+		}
 		return &ServerEntry{
-			ID:       entryID(raw),
-			Protocol: strings.ToLower(u.Scheme),
-			Country:  countryFromRemark(remark),
-			Name:     neutralName(raw),
-			URI:      raw,
-			Host:     host,
-			Port:     port,
+			ID:          entryID(raw),
+			Protocol:    strings.ToLower(u.Scheme),
+			Country:     countryFromRemark(remark),
+			CountryCode: countryCode,
+			CountryFa:   faNameForCode[countryCode],
+			Flag:        flagForCode(countryCode),
+			Name:        neutralName(raw),
+			URI:         raw,
+			Host:        host,
+			Port:        port,
+			UUID:        u.User.Username(),
+			Password:    password,
+			Security:    security,
+			SNI:         firstNonEmpty(q.Get("sni"), host),
+			PBK:         q.Get("pbk"),
+			SID:         q.Get("sid"),
+			Network:     network,
+			ServiceName: serviceName,
+			Path:        q.Get("path"),
+			HeaderType:  q.Get("headerType"),
+			HostHeader:  firstNonEmpty(q.Get("host"), host),
+			Fingerprint: firstNonEmpty(q.Get("fp"), "chrome"),
+			ALPN:        q.Get("alpn"),
+			Insecure:    q.Get("allowInsecure") == "1" || q.Get("insecure") == "1",
+			Encryption:  firstNonEmpty(q.Get("encryption"), "none"),
+			Flow:        q.Get("flow"),
 		}, nil
 	case "vmess":
 		vm, err := parseVMess(raw)
@@ -45,30 +80,59 @@ func parseLink(raw string) (*ServerEntry, error) {
 		if vm.Add == "" || vm.PortNum() == 0 {
 			return nil, errors.New("vmess missing host/port")
 		}
+		security := "none"
+		if vm.TLS != "" && vm.TLS != "none" {
+			security = "tls"
+		}
+		network := firstNonEmpty(vm.Net, "tcp")
+		serviceName := ""
+		if strings.ToLower(network) == "grpc" {
+			serviceName = vm.Path
+		}
 		return &ServerEntry{
-			ID:       entryID(raw),
-			Protocol: "vmess",
-			Country:  countryFromRemark(vm.Ps),
-			Name:     neutralName(raw),
-			URI:      raw,
-			Host:     vm.Add,
-			Port:     vm.PortNum(),
+			ID:          entryID(raw),
+			Protocol:    "vmess",
+			Country:     countryFromRemark(vm.Ps),
+			CountryCode: countryCodeFromRemark(vm.Ps),
+			CountryFa:   faNameForCode[countryCodeFromRemark(vm.Ps)],
+			Flag:        flagForCode(countryCodeFromRemark(vm.Ps)),
+			Name:        neutralName(raw),
+			URI:         raw,
+			Host:        vm.Add,
+			Port:        vm.PortNum(),
+			UUID:        vm.ID,
+			Method:      firstNonEmpty(vm.Scy, "auto"),
+			Security:    security,
+			SNI:         firstNonEmpty(vm.SNI, vm.Host, vm.Add),
+			Network:     network,
+			ServiceName: serviceName,
+			Path:        vm.Path,
+			HeaderType:  vm.Type,
+			HostHeader:  firstNonEmpty(vm.Host, vm.Add),
+			Fingerprint: firstNonEmpty(vm.FP, "chrome"),
+			ALPN:        vm.Alpn,
+			AlterID:     vm.AidNum(),
 		}, nil
 	case "ss":
 		host, port, method, password, err := parseSS(raw)
 		if err != nil {
 			return nil, err
 		}
-		_ = method
-		_ = password
 		return &ServerEntry{
-			ID:       entryID(raw),
-			Protocol: "ss",
-			Country:  countryFromRemark(remark),
-			Name:     neutralName(raw),
-			URI:      raw,
-			Host:     host,
-			Port:     port,
+			ID:          entryID(raw),
+			Protocol:    "ss",
+			Country:     countryFromRemark(remark),
+			CountryCode: countryCode,
+			CountryFa:   faNameForCode[countryCode],
+			Flag:        flagForCode(countryCode),
+			Name:        neutralName(raw),
+			URI:         raw,
+			Host:        host,
+			Port:        port,
+			Password:    password,
+			Method:      method,
+			Security:    "none",
+			Network:     "tcp",
 		}, nil
 	}
 	return nil, fmt.Errorf("unsupported scheme %q", u.Scheme)
@@ -110,6 +174,7 @@ type vmessJSON struct {
 	FP   string          `json:"fp"`
 	Ps   string          `json:"ps"`
 	Alpn string          `json:"alpn"`
+	Scy  string          `json:"scy"`
 }
 
 func (v *vmessJSON) PortNum() int { return rawPort(v.Port) }
@@ -210,236 +275,6 @@ func splitHostPort(hostport string) (string, int, error) {
 }
 
 // ---------------------------------------------------------------------------
-// Xray outbound builders
-// ---------------------------------------------------------------------------
-
-// buildOutbound converts a ServerEntry's share link into an Xray outbound
-// object (as generic JSON maps).
-func buildOutbound(e *ServerEntry) (map[string]any, error) {
-	u, err := url.Parse(e.URI)
-	if err != nil {
-		return nil, err
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "vless":
-		return vlessOutbound(u), nil
-	case "trojan":
-		return trojanOutbound(u), nil
-	case "vmess":
-		vm, err := parseVMess(e.URI)
-		if err != nil {
-			return nil, err
-		}
-		return vmessOutbound(vm), nil
-	case "ss":
-		host, port, method, password, err := parseSS(e.URI)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{
-			"protocol": "shadowsocks",
-			"tag":      "proxy",
-			"settings": map[string]any{
-				"servers": []any{
-					map[string]any{
-						"address":  host,
-						"port":     port,
-						"method":   method,
-						"password": password,
-						"level":    0,
-					},
-				},
-			},
-			"streamSettings": map[string]any{"network": "tcp"},
-		}, nil
-	}
-	return nil, fmt.Errorf("unsupported scheme %q", u.Scheme)
-}
-
-func vlessOutbound(u *url.URL) map[string]any {
-	host := u.Hostname()
-	port, _ := strconv.Atoi(u.Port())
-	q := u.Query()
-	user := map[string]any{"id": u.User.Username(), "encryption": "none", "level": 0}
-	if flow := q.Get("flow"); flow != "" {
-		user["flow"] = flow
-	}
-	return map[string]any{
-		"protocol":       "vless",
-		"tag":            "proxy",
-		"settings":       map[string]any{"vnext": []any{map[string]any{"address": host, "port": port, "users": []any{user}}}},
-		"streamSettings": streamSettings(q, host),
-	}
-}
-
-func trojanOutbound(u *url.URL) map[string]any {
-	host := u.Hostname()
-	port, _ := strconv.Atoi(u.Port())
-	q := u.Query()
-	password, _ := u.User.Password()
-	if password == "" {
-		password = u.User.Username()
-	}
-	security := firstNonEmpty(q.Get("security"), "tls")
-	return map[string]any{
-		"protocol": "trojan",
-		"tag":      "proxy",
-		"settings": map[string]any{"servers": []any{map[string]any{
-			"address": host, "port": port, "password": password, "level": 0,
-		}}},
-		"streamSettings": streamSettings(q, host, security),
-	}
-}
-
-func vmessOutbound(vm *vmessJSON) map[string]any {
-	q := url.Values{}
-	q.Set("type", vm.Net)
-	q.Set("security", "tls")
-	if vm.TLS == "" || vm.TLS == "none" {
-		q.Set("security", "none")
-	}
-	q.Set("host", vm.Host)
-	q.Set("path", vm.Path)
-	q.Set("sni", firstNonEmpty(vm.SNI, vm.Host))
-	q.Set("fp", vm.FP)
-	if vm.Alpn != "" {
-		q.Set("alpn", vm.Alpn)
-	}
-	user := map[string]any{"id": vm.ID, "alterId": vm.AidNum(), "security": "auto", "level": 0}
-	return map[string]any{
-		"protocol":       "vmess",
-		"tag":            "proxy",
-		"settings":       map[string]any{"vnext": []any{map[string]any{"address": vm.Add, "port": vm.PortNum(), "users": []any{user}}}},
-		"streamSettings": streamSettings(q, vm.Add),
-	}
-}
-
-// streamSettings builds Xray streamSettings from link query params.
-// extraSecurity, when given, overrides the "security" query param (Trojan
-// defaults to tls).
-func streamSettings(q url.Values, host string, extraSecurity ...string) map[string]any {
-	network := firstNonEmpty(q.Get("type"), "tcp")
-	security := firstNonEmpty(q.Get("security"), "none")
-	if len(extraSecurity) > 0 && extraSecurity[0] != "" {
-		security = extraSecurity[0]
-	}
-	s := map[string]any{"network": network, "security": security}
-	switch security {
-	case "tls":
-		tls := map[string]any{
-			"serverName":    firstNonEmpty(q.Get("sni"), host),
-			"allowInsecure": q.Get("allowInsecure") == "1" || q.Get("insecure") == "1",
-		}
-		if fp := firstNonEmpty(q.Get("fp"), "chrome"); fp != "" {
-			tls["fingerprint"] = fp
-		}
-		if alpn := q.Get("alpn"); alpn != "" {
-			tls["alpn"] = strings.Split(alpn, ",")
-		}
-		s["tlsSettings"] = tls
-	case "reality":
-		s["realitySettings"] = map[string]any{
-			"serverName":  firstNonEmpty(q.Get("sni"), host),
-			"fingerprint": firstNonEmpty(q.Get("fp"), "chrome"),
-			"publicKey":   q.Get("pbk"),
-			"shortId":     q.Get("sid"),
-			"show":        false,
-		}
-	}
-	switch network {
-	case "ws":
-		s["wsSettings"] = map[string]any{
-			"path":    firstNonEmpty(q.Get("path"), "/"),
-			"headers": map[string]any{"Host": firstNonEmpty(q.Get("host"), host)},
-		}
-	case "grpc":
-		s["grpcSettings"] = map[string]any{
-			"serviceName": firstNonEmpty(q.Get("path"), ""),
-			"multiMode":   q.Get("mode") == "multi",
-		}
-	case "xhttp":
-		s["xhttpSettings"] = map[string]any{
-			"path": firstNonEmpty(q.Get("path"), "/"),
-			"host": firstNonEmpty(q.Get("host"), host),
-		}
-	case "tcp":
-		if q.Get("headerType") == "http" {
-			s["tcpSettings"] = map[string]any{"header": map[string]any{
-				"type": "http",
-				"request": map[string]any{
-					"path":    []string{firstNonEmpty(q.Get("path"), "/")},
-					"headers": map[string]any{"Host": []string{firstNonEmpty(q.Get("host"), host)}},
-				},
-			}}
-		}
-	}
-	return s
-}
-
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if strings.TrimSpace(v) != "" {
-			return v
-		}
-	}
-	return ""
-}
-
-// writeXrayConfig writes the full Xray config: HTTP inbound on
-// 127.0.0.1:10809, the selected server as the proxy outbound, plus direct
-// (private IPs) and blocked fallbacks. It also enables outbound traffic
-// stats and exposes the StatsService on 127.0.0.1:10810 so the app can
-// show live tunnel speeds (see stats.go). The stats API is local-only.
-func writeXrayConfig(path string, outbound map[string]any) error {
-	cfg := map[string]any{
-		"log": map[string]any{"loglevel": "warning"},
-		"policy": map[string]any{"levels": map[string]any{
-			"0": map[string]any{
-				"statsOutboundUplink":   true,
-				"statsOutboundDownlink": true,
-			},
-		}},
-		"api": map[string]any{
-			"tag":      "api",
-			"services": []string{"StatsService"},
-		},
-		"inbounds": []any{
-			map[string]any{
-				"port":     proxyPort,
-				"listen":   "127.0.0.1",
-				"protocol": "http",
-				"settings": map[string]any{},
-				"sniffing": map[string]any{"enabled": true, "destOverride": []string{"http", "tls"}},
-			},
-			map[string]any{
-				"port":     xrayStatsPort,
-				"listen":   "127.0.0.1",
-				"protocol": "dokodemo-door",
-				"settings": map[string]any{"address": "127.0.0.1"},
-				"tag":      "api",
-			},
-		},
-		"outbounds": []any{
-			outbound,
-			map[string]any{"protocol": "freedom", "tag": "direct"},
-			map[string]any{"protocol": "blackhole", "tag": "blocked"},
-		},
-		"routing": map[string]any{
-			"domainStrategy": "IPIfNonMatch",
-			"rules": []any{
-				map[string]any{"type": "field", "inboundTag": []string{"api"}, "outboundTag": "api"},
-				map[string]any{"type": "field", "ip": []string{"geoip:private"}, "outboundTag": "direct"},
-			},
-		},
-	}
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, data, 0o600)
-}
-
-// ---------------------------------------------------------------------------
 // Country derivation from remark
 // ---------------------------------------------------------------------------
 
@@ -496,6 +331,15 @@ var nameToCountry = map[string]string{
 	"myanmar": "Myanmar", "new zealand": "New Zealand", "iran": "Iran",
 	"uae": "UAE", "emirates": "UAE", "luxembourg": "Luxembourg",
 	"belgium": "Belgium", "iceland": "Iceland",
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func countryFromRemark(remark string) string {

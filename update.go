@@ -359,11 +359,22 @@ func failApply(err error) error {
 	return err
 }
 
+// exeDir returns the directory of the running vpn5g.exe (the app dir
+// the updater extracts over). Moved here from the deleted xray.go —
+// the updater is its only remaining caller.
+func exeDir() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Dir(exe), nil
+}
+
 // writeUpdaterScript writes updater.bat next to the temp zip. The script:
 //  1. waits until Vpn5gWpf.exe and vpn5g.exe have exited (up to ~30s,
 //     then force-kills them) — the WPF exe must be gone too, or the
 //     extract cannot replace it,
-//  2. kills xray.exe if still running,
+//  2. (no separate engine process: the core is embedded in vpn5g.exe),
 //  3. backs up the current vpn5g.exe, extracts the zip over the app dir,
 //  4. on extract failure restores the backup; on success deletes it,
 //  5. restarts Vpn5gWpf.exe if present (else vpn5g.exe), cleans up the
@@ -396,7 +407,6 @@ func writeUpdaterScript(appDir, zipPath string) (string, error) {
 		"timeout /t 1 /nobreak >nul\r\n" +
 		"goto waitloop\r\n" +
 		":gone\r\n" +
-		"taskkill /F /IM xray.exe >nul 2>&1\r\n" +
 		"timeout /t 1 /nobreak >nul\r\n" +
 		"\r\n" +
 		"rem Back up the current exe so a failed extract can be rolled back.\r\n" +

@@ -31,7 +31,7 @@
         <TextBlock Text="TAHA VPN 5G" FontSize="22" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"/>
         <TextBlock Text="4ref.ai" FontSize="13" Foreground="{StaticResource NeuMutedBrush}" VerticalAlignment="Bottom" Margin="8,0,0,3"/>
       </StackPanel>
-      <TextBlock x:Name="VersionText" Grid.Column="1" Text="v1.1.47" FontSize="12" Foreground="{StaticResource NeuMutedBrush}" VerticalAlignment="Center"/>
+      <TextBlock x:Name="VersionText" Grid.Column="1" Text="v1.1.48" FontSize="12" Foreground="{StaticResource NeuMutedBrush}" VerticalAlignment="Center"/>
     </Grid>
 
     <!-- Announcement bar -->
@@ -103,6 +103,19 @@
                        HorizontalAlignment="Center" Margin="0,8,0,0" Visibility="Collapsed"/>
             <TextBlock Text="هر جلسه ۳۰ دقیقه است؛ بعد از آن خودکار قطع می‌شود و می‌توانید دوباره وصل شوید. مشترک‌ها بدون محدودیت زمانی وصل می‌مانند."
                        FontSize="12" Foreground="{StaticResource NeuMutedBrush}" TextWrapping="Wrap" TextAlignment="Center" Margin="0,14,0,0"/>
+            <Border Style="{StaticResource NeuCardStyle}" Margin="0,14,0,0">
+              <StackPanel>
+                <CheckBox x:Name="SafeModeToggle" Content="حالت امن اینستاگرام" FontSize="14" FontWeight="Bold"
+                          Foreground="{StaticResource NeuTextBrush}" Click="SafeModeToggle_Click"/>
+                <TextBlock Text="در حالت امن، اتصال فقط به یک کشور انتخاب‌شده انجام می‌شود؛ انتخاب دستی شما همیشه محترم است."
+                           FontSize="12" Foreground="{StaticResource NeuMutedBrush}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                <ComboBox x:Name="SafeModeCountryCombo" Margin="0,8,0,0" DisplayMemberPath="Label" SelectedValuePath="Code"
+                          SelectionChanged="SafeModeCountryCombo_SelectionChanged"/>
+                <TextBlock x:Name="SafeModeLockedText" Text="حالت امن فقط برای مشترکین ویژه فعال می‌شود." FontSize="12"
+                           Foreground="{StaticResource DangerBrush}" Margin="0,6,0,0" Visibility="Collapsed"/>
+                <TextBlock x:Name="SafeModeNote" FontSize="12" Foreground="{StaticResource NeuMutedBrush}" Margin="0,6,0,0"/>
+              </StackPanel>
+            </Border>
             <TextBlock x:Name="HomeErrorText" Foreground="{StaticResource DangerBrush}" FontSize="13" TextWrapping="Wrap"
                        TextAlignment="Center" Margin="0,10,0,0" Visibility="Collapsed"/>
           </StackPanel>
@@ -117,11 +130,17 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
           </Grid.RowDefinitions>
           <TextBox x:Name="SearchBox" Grid.Row="0" Style="{StaticResource NeuTextBoxStyle}" TextChanged="SearchBox_TextChanged"/>
-          <Grid Grid.Row="1" Margin="0,8,0,0">
+          <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,8,0,0">
+            <Button x:Name="FreeTabButton" Content="رایگان" Style="{StaticResource NeuPrimaryButtonStyle}" Tag="free" Click="ServerSectionButton_Click"/>
+            <Button x:Name="SpecialTabButton" Content="ویژه" Style="{StaticResource NeuGhostButtonStyle}" Tag="special" Margin="8,0,0,0" Click="ServerSectionButton_Click"/>
+            <Button x:Name="SanctionedTabButton" Content="تحریم‌شده" Style="{StaticResource NeuGhostButtonStyle}" Tag="sanctioned" Margin="8,0,0,0" Click="ServerSectionButton_Click"/>
+          </StackPanel>
+          <Grid Grid.Row="2" Margin="0,8,0,0">
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="*"/>
               <ColumnDefinition Width="Auto"/>
@@ -129,12 +148,12 @@
             <TextBlock x:Name="ServersCountText" Text="در حال بررسی سرورها…" FontSize="12" Foreground="{StaticResource NeuMutedBrush}" VerticalAlignment="Center"/>
             <Button x:Name="RefreshServersButton" Grid.Column="1" Content="↻ بروزرسانی لیست" Style="{StaticResource NeuGhostButtonStyle}" Click="RefreshServersButton_Click"/>
           </Grid>
-          <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,8,0,0">
+          <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="0,8,0,0">
             <Button x:Name="GiftOpenButton" Content="🎁 کد هدیه" Style="{StaticResource NeuGoldButtonStyle}" Click="GiftOpenButton_Click"/>
             <TextBlock Text="کد هدیه را اینجا وارد کنید؛ کد اشتراک خریداری‌شده فقط در تب «ویژه» ثبت می‌شود."
                        FontSize="11" Foreground="{StaticResource NeuMutedBrush}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="8,0,0,0" Width="300"/>
           </StackPanel>
-          <Border x:Name="GiftBox" Grid.Row="3" Style="{StaticResource NeuCardStyle}" Margin="0,8,0,0" Visibility="Collapsed">
+          <Border x:Name="GiftBox" Grid.Row="4" Style="{StaticResource NeuCardStyle}" Margin="0,8,0,0" Visibility="Collapsed">
             <StackPanel>
               <TextBox x:Name="GiftCodeInput" Style="{StaticResource NeuTextBoxStyle}" FlowDirection="LeftToRight"/>
               <Button x:Name="GiftRedeemButton" Content="فعال کردن" Style="{StaticResource NeuPrimaryButtonStyle}" Margin="0,8,0,0" Click="GiftRedeemButton_Click"/>
@@ -142,14 +161,14 @@
               <TextBlock x:Name="GiftError" Foreground="{StaticResource DangerBrush}" FontSize="13" Margin="0,6,0,0" Visibility="Collapsed"/>
             </StackPanel>
           </Border>
-          <ListBox x:Name="ServersList" Grid.Row="4" Margin="0,8,0,0" Background="Transparent" BorderThickness="0"
+          <ListBox x:Name="ServersList" Grid.Row="5" Margin="0,8,0,0" Background="Transparent" BorderThickness="0"
                    ItemContainerStyle="{StaticResource NeuServerRowStyle}" SelectionChanged="ServersList_SelectionChanged"
                    ScrollViewer.HorizontalScrollBarVisibility="Disabled">
             <ListBox.GroupStyle>
               <GroupStyle>
                 <GroupStyle.HeaderTemplate>
                   <DataTemplate>
-                    <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}" Margin="0,10,0,2"/>
+                    <TextBlock FontSize="14" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}" Margin="0,10,0,2"><Run Text="{Binding Name}"/><Run Text=" ("/><Run Text="{Binding ItemCount}"/><Run Text=")"/></TextBlock>
                   </DataTemplate>
                 </GroupStyle.HeaderTemplate>
               </GroupStyle>
@@ -161,7 +180,11 @@
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                   </Grid.ColumnDefinitions>
-                  <TextBlock Text="{Binding Name}" FontSize="14" Foreground="{StaticResource NeuTextBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                  <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding Flag}" FontSize="14" VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding CountryFa}" FontSize="13" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding Name}" FontSize="13" Foreground="{StaticResource NeuMutedBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                  </StackPanel>
                   <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="{Binding Protocol}" FontSize="11" Foreground="{StaticResource NeuMutedBrush}" Margin="0,0,8,0" VerticalAlignment="Center"/>
                     <TextBlock FontSize="11" Foreground="{StaticResource NeuMutedBrush}" Margin="0,0,8,0" VerticalAlignment="Center"><Run Text="{Binding PingMs}"/><Run Text="ms"/></TextBlock>
@@ -194,7 +217,7 @@
               </DataTemplate>
             </ListBox.ItemTemplate>
           </ListBox>
-          <Border x:Name="VipNote" Grid.Row="5" Style="{StaticResource NeuCardStyle}" Background="#F5E9C8" Margin="0,8,0,0" Visibility="Collapsed">
+          <Border x:Name="VipNote" Grid.Row="6" Style="{StaticResource NeuCardStyle}" Background="#F5E9C8" Margin="0,8,0,0" Visibility="Collapsed">
             <StackPanel Orientation="Horizontal">
               <TextBlock Text="این سرور VIP است. برای فعال‌سازی VIP به ربات تلگرام مراجعه کنید:" FontSize="12" Foreground="{StaticResource NeuTextBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
               <Button Content="t.me/VPN5G_IRBot" Style="{StaticResource LinkButtonStyle}" Click="OpenBotButton_Click"/>

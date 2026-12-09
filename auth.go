@@ -53,8 +53,9 @@ type authSession struct {
 }
 
 type authStore struct {
-	mu      sync.Mutex
-	session *authSession
+	mu           sync.Mutex
+	session      *authSession
+	deviceState  string // "" = ok/unknown, "bound_to_other_device", "seats_full"
 }
 
 func newAuthStore() *authStore {
@@ -282,59 +283,163 @@ func parseAuthSession(body []byte, email string) (*authSession, error) {
 	return s, nil
 }
 
-func validEmailPassword(email, password string) error {
-	email = strings.TrimSpace(email)
+// normalizeEmail trims + lowercases: get_subscription_status is
+// case-sensitive server-side, so every email sent or stored goes
+// through here (Android Vpn5gEmailPolicy.normalize).
+func normalizeEmail(email string) string {
+	return strings.ToLower(strings.TrimSpace(email))
+}
+
+// disposableDomains mirrors Android's blocklist (defense in depth — no
+// disposable domain can pass the gmail rule anyway).
+var disposableDomains = map[string]bool{
+	"mailinator.com": true, "guerrillamail.com": true, "guerrillamailblock.com": true,
+	"tempmail.com": true, "temp-mail.org": true, "tempmailo.com": true,
+	"10minutemail.com": true, "yopmail.com": true, "sharklasers.com": true,
+	"getnada.com": true, "maildrop.cc": true, "trashmail.com": true,
+	"dispostable.com": true, "fakeinbox.com": true, "throwawaymail.com": true,
+	"mohmal.com": true, "mintemail.com": true, "mytemp.email": true,
+	"emailondeck.com": true, "mailnesia.com": true, "spamgourmet.com": true,
+	"pokemail.net": true, "tempail.com": true, "tmail.com": true,
+	"inboxbear.com": true, "tempinbox.com": true, "mailcatch.com": true,
+	"jetable.org": true, "anonymbox.com": true, "binkmail.com": true,
+	"e4ward.com": true, "kurzepost.de": true,
+}
+
+// checkSignupEmail enforces Android's signup policy: valid format,
+// not disposable, and @gmail.com only. Returns a stable error key.
+func checkSignupEmail(email string) string {
+	email = normalizeEmail(email)
 	if email == "" || !strings.Contains(email, "@") {
-		return errors.New("ایمیل معتبر وارد کنید")
+		return "invalid_email"
+	}
+	parts := strings.Split(email, "@")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" ||
+		!strings.Contains(parts[1], ".") || strings.Contains(email, " ") ||
+		strings.Contains(email, "..") {
+		return "invalid_email"
+	}
+	if disposableDomains[parts[1]] {
+		return "invalid_email"
+	}
+	if parts[1] != "gmail.com" {
+		return "not_gmail"
+	}
+	return ""
+}
+
+// validEmailPassword validates format + password length for login and
+// signup. Returns a stable error key (api.go translates to Persian).
+func validEmailPassword(email, password string) error {
+	email = normalizeEmail(email)
+	if email == "" || !strings.Contains(email, "@") {
+		return errors.New("invalid_email")
 	}
 	if len(password) < 6 {
-		return errors.New("رمز عبور باید حداقل ۶ کاراکتر باشد")
+		return errors.New("weak_password")
 	}
 	return nil
+}
+
+// parseRegistrationKinds parses the check_registration answer
+// ([{"kind": "email"|"ip"}]) the way Android's Vpn5gRegistrationGuard
+// does: the body must be a JSON array; kinds are extracted by key.
+// Returns nil when the body is unparseable (fail CLOSED).
+func parseRegistrationKinds(body string) map[string]bool {
+	body = strings.TrimSpace(body)
+	if !strings.HasPrefix(body, "[") {
+		return nil
+	}
+	var rows []struct {
+		Kind string `json:"kind"`
+	}
+	if err := json.Unmarshal([]byte(body), &rows); err != nil {
+		return nil
+	}
+	kinds := map[string]bool{}
+	for _, r := range rows {
+		if k := strings.ToLower(strings.TrimSpace(r.Kind)); k != "" {
+			kinds[k] = true
+		}
+	}
+	return kinds
+}
+
+// ensureRegistrationRow creates the registrations row when it is missing
+// (Android ensureRegistrationRow, v1.1.19): the redeem RPC only grants
+// when a row exists. Best effort; never blocks sign-in.
+func (a *authStore) ensureRegistrationRow(email string) bool {
+	ip, err := fetchPublicIP()
+	if err != nil || ip == "" {
+		return false
+	}
+	return registerAccount(email, ip)
 }
 
 // signup registers with email + password. One account per IP + email.
 // Fails CLOSED when the IP cannot be fetched or the registration cannot be
 // checked — no signup is attempted on an unchecked registration.
+// Errors are stable keys (api.go translates them to Persian); the WPF
+// signup button maps each key to its own message.
 func (a *authStore) signup(email, password string) error {
-	email = strings.TrimSpace(email)
+	email = normalizeEmail(email)
+	if key := checkSignupEmail(email); key != "" {
+		return errors.New(key)
+	}
 	if err := validEmailPassword(email, password); err != nil {
 		return err
 	}
 	ip, err := fetchPublicIP()
 	if err != nil || ip == "" {
-		return errors.New("خطای شبکه — دوباره تلاش کنید")
+		return errors.New("network_error")
 	}
 	body, err := checkRegistration(email, ip)
 	if err != nil || body == "" {
-		return errors.New("خطای شبکه — دوباره تلاش کنید")
+		return errors.New("network_error")
 	}
-	lower := strings.ToLower(body)
-	if strings.Contains(lower, "email") && strings.Contains(lower, "taken") {
-		return errors.New("این ایمیل قبلاً ثبت شده است؛ وارد شوید")
+	// The SQL function returns [{"kind":"email"}] / [{"kind":"ip"}] —
+	// the word "taken" never appears in it, so the old substring check
+	// never fired (parity plan item 2, proven bug). Parse the kinds.
+	kinds := parseRegistrationKinds(body)
+	if kinds == nil {
+		return errors.New("network_error")
 	}
-	if strings.Contains(lower, "ip") && strings.Contains(lower, "taken") {
-		return errors.New("با این اینترنت قبلاً یک حساب ساخته شده است؛ هر اینترنت فقط یک حساب")
+	if kinds["email"] {
+		return errors.New("email_exists")
+	}
+	if kinds["ip"] {
+		return errors.New("ip_exists")
 	}
 	code, respBody, err := supabasePost("/auth/v1/signup",
 		map[string]string{"email": email, "password": password}, "")
 	if err != nil {
-		return errors.New("خطای شبکه — دوباره تلاش کنید")
+		return errors.New("network_error")
 	}
-	if code == 422 || strings.Contains(strings.ToLower(string(respBody)), "already registered") {
-		return errors.New("این ایمیل قبلاً ثبت شده است؛ وارد شوید")
+	lowerBody := strings.ToLower(string(respBody))
+	if code == 422 || strings.Contains(lowerBody, "already registered") {
+		return errors.New("email_exists")
 	}
 	if code == 429 {
-		return errors.New("درخواست زیاد است — چند دقیقه دیگر تلاش کنید")
+		return errors.New("rate_limited")
+	}
+	if code == 400 && strings.Contains(lowerBody, "password") {
+		return errors.New("weak_password")
 	}
 	if code < 200 || code > 299 {
-		return fmt.Errorf("ثبت‌نام ناموفق بود (%d)", code)
+		return errors.New("signup_failed")
 	}
 	s, err := parseAuthSession(respBody, email)
 	if err != nil {
-		// Signed up but no session (e.g. confirm email still on):
-		// fall back to password login, which returns a session.
-		return a.login(email, password)
+		// Signed up but no session (confirm email still ON): fall back
+		// to password login; a 400 there means the email is not
+		// confirmed yet (Android email_not_confirmed).
+		if lerr := a.login(email, password); lerr != nil {
+			if lerr.Error() == "invalid_credentials" {
+				return errors.New("email_not_confirmed")
+			}
+			return lerr
+		}
+		return nil
 	}
 	if err := saveSession(s); err != nil {
 		return err
@@ -342,30 +447,85 @@ func (a *authStore) signup(email, password string) error {
 	a.mu.Lock()
 	a.session = s
 	a.mu.Unlock()
+	// Register the (email, ip) row: retry, and refuse to leave a
+	// signed-in account WITHOUT a registrations row (the old silent
+	// failure left broken accounts whose codes burned unapplied).
+	registered := false
+	for i := 0; i < 3; i++ {
+		if registerAccount(email, ip) {
+			registered = true
+			break
+		}
+		time.Sleep(time.Second)
+	}
+	if !registered {
+		a.logout()
+		return errors.New("registration_failed")
+	}
 	go a.setOwnUserID()
-	go func() { registerAccount(email, ip) }()
+	if err := a.afterAuth(email); err != nil {
+		return err
+	}
 	return nil
 }
 
-// login signs in with email + password.
+// afterAuth runs after a successful sign-in: link the user id, then
+// enforce device binding. A device-bound-elsewhere result signs the
+// user straight back out — the account belongs to another device.
+func (a *authStore) afterAuth(email string) error {
+	go a.setOwnUserID()
+	switch bindDevice(email) {
+	case bindOtherDevice:
+		a.setDeviceStatus("bound_to_other_device")
+		a.logout()
+		return errors.New("device_bound_elsewhere")
+	case bindSeatsFull:
+		a.setDeviceStatus("seats_full")
+		a.logout()
+		return errors.New("device_seats_full")
+	}
+	a.setDeviceStatus("")
+	return nil
+}
+
+func (a *authStore) setDeviceStatus(status string) {
+	a.mu.Lock()
+	a.deviceState = status
+	a.mu.Unlock()
+}
+
+// deviceBlocked reports whether this device may not use the account.
+func (a *authStore) deviceBlocked() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.deviceState == "bound_to_other_device" || a.deviceState == "seats_full"
+}
+
+func (a *authStore) deviceStatus() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.deviceState
+}
+
+// login signs in with email + password. Errors are stable keys.
 func (a *authStore) login(email, password string) error {
-	email = strings.TrimSpace(email)
+	email = normalizeEmail(email)
 	if err := validEmailPassword(email, password); err != nil {
 		return err
 	}
 	code, body, err := supabasePost("/auth/v1/token?grant_type=password",
 		map[string]string{"email": email, "password": password}, "")
 	if err != nil {
-		return errors.New("خطای شبکه — دوباره تلاش کنید")
+		return errors.New("network_error")
 	}
 	if code == 400 || code == 401 {
-		return errors.New("ایمیل یا رمز عبور اشتباه است")
+		return errors.New("invalid_credentials")
 	}
 	if code == 429 {
-		return errors.New("درخواست زیاد است — چند دقیقه دیگر تلاش کنید")
+		return errors.New("rate_limited")
 	}
 	if code < 200 || code > 299 {
-		return fmt.Errorf("ورود ناموفق بود (%d)", code)
+		return errors.New("login_failed")
 	}
 	s, err := parseAuthSession(body, email)
 	if err != nil {
@@ -377,8 +537,13 @@ func (a *authStore) login(email, password string) error {
 	a.mu.Lock()
 	a.session = s
 	a.mu.Unlock()
-	go a.setOwnUserID()
+	// A row missing from an earlier broken signup is repaired here, so
+	// the account is whole before any redeem.
+	go a.ensureRegistrationRow(email)
 	go a.refreshSubscription()
+	if err := a.afterAuth(email); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -520,29 +685,45 @@ func parseExpiresAt(raw string) time.Time {
 
 // fetchServerSubscription asks the bot's RPC for the subscription truth
 // (bot-activated plans AND redeemed gifts, recorded centrally).
-func (a *authStore) fetchServerSubscription(email string) (subscriptionInfo, bool) {
-	code, body, err := supabasePost("/rest/v1/rpc/get_subscription_status",
-		map[string]string{"p_email": email}, "")
+// v3 sends this device (id + type) so the server can report whether the
+// email is bound to another device; without the v3 SQL the server
+// ignores the extra params and answers v2-style (device_ok absent).
+// Returns (subscription, deviceStatus, ok): deviceStatus is "" when the
+// device is fine, "bound_to_other_device" / "seats_full" otherwise.
+func (a *authStore) fetchServerSubscription(email string) (subscriptionInfo, string, bool) {
+	body := map[string]string{"p_email": email}
+	if id := deviceStore.deviceID(); id != "" {
+		body["p_device"] = id
+		body["p_device_type"] = deviceTypeComputer
+	}
+	code, resp, err := supabasePost("/rest/v1/rpc/get_subscription_status", body, "")
 	if err != nil || code < 200 || code > 299 {
-		return subscriptionInfo{}, false
+		return subscriptionInfo{}, "", false
 	}
 	var out struct {
-		Status    string `json:"status"`
-		Plan      string `json:"plan"`
-		ExpiresAt string `json:"expires_at"`
+		Status       string `json:"status"`
+		Plan         string `json:"plan"`
+		ExpiresAt    string `json:"expires_at"`
+		DeviceOK     *bool  `json:"device_ok"`
+		DeviceStatus string `json:"device_status"`
+		Seats        int    `json:"seats"`
 	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		return subscriptionInfo{}, false
+	if err := json.Unmarshal(resp, &out); err != nil {
+		return subscriptionInfo{}, "", false
+	}
+	devStatus := strings.ToLower(strings.TrimSpace(out.DeviceStatus))
+	if out.DeviceOK != nil && !*out.DeviceOK && devStatus == "" {
+		devStatus = "bound_to_other_device"
 	}
 	st := strings.ToLower(strings.TrimSpace(out.Status))
 	if st == "none" || st == "inactive" || st == "cancelled" || st == "" {
-		return subscriptionInfo{Status: "none"}, true
+		return subscriptionInfo{Status: "none"}, devStatus, true
 	}
 	return subscriptionInfo{
 		Status:    "active",
 		Plan:      out.Plan,
 		ExpiresAt: parseExpiresAt(out.ExpiresAt),
-	}, true
+	}, devStatus, true
 }
 
 // fetchOwnRow reads the user's own registrations row via RLS (own access
@@ -589,12 +770,20 @@ func (a *authStore) fetchOwnRow() (subscriptionInfo, bool) {
 
 // refreshSubscription merges server truth into the local cache. The server
 // is the authority; a failed fetch keeps the cache (never a false denial).
+// A device mismatch clears the subscription: the account belongs to
+// another device, so this computer must not use it (free tier only).
 func (a *authStore) refreshSubscription() {
 	email := a.signedInEmail()
 	if email == "" {
 		return
 	}
-	if sub, ok := a.fetchServerSubscription(email); ok {
+	if sub, devStatus, ok := a.fetchServerSubscription(email); ok {
+		if devStatus == "bound_to_other_device" || devStatus == "seats_full" {
+			a.setDeviceStatus(devStatus)
+			subCache.set(subscriptionInfo{Status: "none"})
+			return
+		}
+		a.setDeviceStatus("")
 		if sub.active() {
 			subCache.set(sub)
 			return
@@ -621,8 +810,17 @@ func (a *authStore) refreshSubscription() {
 // or unreachable, available=false and the caller falls back to the
 // published config list.
 func (a *authStore) validateAndRedeemCode(code, email string) (string, string, time.Time, bool) {
-	rcode, body, err := supabasePost("/rest/v1/rpc/validate_and_redeem_code",
-		map[string]string{"p_code": strings.ToUpper(strings.TrimSpace(code)), "p_email": strings.TrimSpace(email)}, "")
+	// Make sure a registrations row exists first: the RPC only applies
+	// the grant when a row exists (v1.1.19 shape).
+	go a.ensureRegistrationRow(email)
+	redeemBody := map[string]string{
+		"p_code": strings.ToUpper(strings.TrimSpace(code)), "p_email": strings.TrimSpace(email),
+	}
+	if id := deviceStore.deviceID(); id != "" {
+		redeemBody["p_device"] = id
+		redeemBody["p_device_type"] = deviceTypeComputer
+	}
+	rcode, body, err := supabasePost("/rest/v1/rpc/validate_and_redeem_code", redeemBody, "")
 	if err != nil || rcode < 200 || rcode > 299 {
 		return "", "", time.Time{}, false
 	}
@@ -651,6 +849,8 @@ func (a *authStore) validateAndRedeemCode(code, email string) (string, string, t
 		return "expired", "", time.Time{}, true
 	case "exhausted":
 		return "exhausted", "", time.Time{}, true
+	case "device_mismatch":
+		return "device_mismatch", "", time.Time{}, true
 	default: // "not_found", "invalid_email", or anything unknown
 		return "unknown", "", time.Time{}, true
 	}

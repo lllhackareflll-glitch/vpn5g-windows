@@ -12,6 +12,43 @@ import (
 
 const telegramBotURL = "https://t.me/VPN5G_IRBot"
 
+// authErrorMessage translates the stable error keys auth.go returns
+// into the Persian message the UI shows. Unknown keys fall back to a
+// generic line — never a raw key.
+func authErrorMessage(key string) string {
+	switch key {
+	case "invalid_email":
+		return "ایمیل معتبر وارد کنید"
+	case "not_gmail":
+		return "ثبت‌نام فقط با ایمیل Gmail انجام می‌شود"
+	case "weak_password":
+		return "رمز عبور باید حداقل ۶ کاراکتر باشد"
+	case "network_error":
+		return "خطای شبکه — دوباره تلاش کنید"
+	case "email_exists":
+		return "این ایمیل قبلاً ثبت شده است؛ وارد شوید"
+	case "ip_exists":
+		return "با این اینترنت قبلاً یک حساب ساخته شده است؛ هر اینترنت فقط یک حساب"
+	case "email_not_confirmed":
+		return "ایمیل شما هنوز تایید نشده است؛ لینک تایید را در ایمیلت باز کنید"
+	case "rate_limited":
+		return "درخواست زیاد است — چند دقیقه دیگر تلاش کنید"
+	case "registration_failed":
+		return "ثبت حساب کامل نشد؛ وارد شوید یا دوباره تلاش کنید"
+	case "invalid_credentials":
+		return "ایمیل یا رمز عبور اشتباه است"
+	case "login_failed":
+		return "ورود ناموفق بود؛ دوباره تلاش کنید"
+	case "signup_failed":
+		return "ثبت‌نام انجام نشد؛ دوباره تلاش کنید"
+	case "device_bound_elsewhere":
+		return "این ایمیل روی دستگاه دیگری فعال است؛ روی این کامپیوتر با ایمیل دیگری وارد شوید"
+	case "device_seats_full":
+		return "ظرفیت دستگاه‌های این اشتراک تکمیل شده است"
+	}
+	return "خطایی رخ داد؛ دوباره تلاش کنید"
+}
+
 func buyURL(planID string) string {
 	return telegramBotURL + "?start=buy_" + strings.TrimSpace(planID)
 }
@@ -138,7 +175,6 @@ func registerAPI(mux *http.ServeMux, store *serverStore, conn *connection, auth 
 			"version":         appVersion,
 			"proxy_port":      proxyPort,
 			"ui_port":         uiPort,
-			"stats_port":      xrayStatsPort,
 			"session_minutes": sessionMinutes,
 			"free_limit":      freeLimit,
 			"telegram":        telegramBotURL,
@@ -160,8 +196,11 @@ func registerAPI(mux *http.ServeMux, store *serverStore, conn *connection, auth 
 		for _, e := range servers {
 			out = append(out, map[string]any{
 				"id": e.ID, "protocol": e.Protocol, "country": e.Country,
+				"country_code": e.CountryCode, "country_fa": e.CountryFa,
+				"flag": e.Flag,
 				"name": e.Name, "uri": e.URI, "host": e.Host, "port": e.Port,
 				"ping_ms": e.PingMs, "free": e.Free, "allowed": allowed[e.ID],
+				"tls_proven": e.TLSProven,
 			})
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -170,6 +209,72 @@ func registerAPI(mux *http.ServeMux, store *serverStore, conn *connection, auth 
 			"updated_at":       updatedAt.Format(time.RFC3339),
 			"refreshing":       refreshing,
 			"refresh_interval": "5m",
+			// Android-style country sections for the servers UI.
+			"groups":            store.countryGroups("sections"),
+			"groups_premium":    store.countryGroups("premium"),
+			"groups_sanctioned": store.countryGroups("sanctioned"),
+		})
+	})
+
+	// POST /api/servers/refresh — manual fast refresh (Android fast
+	// refresh, <=5 s budget): runs in the background; the cached list
+	// stays visible while it works, then /api/servers shows the new one.
+	mux.HandleFunc("/api/servers/refresh", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeErr(w, http.StatusMethodNotAllowed, "POST only")
+			return
+		}
+		go store.refreshFast()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "refreshing": true})
+	})
+
+	// GET /api/safemode — Instagram Safe Mode state.
+	// POST /api/safemode {"enabled": bool, "country": "DE"} — set it.
+	// The pin only applies to subscribers; free/gift users see locked=true
+	// and the pin is ignored (Android 1.1.43 item 7).
+	mux.HandleFunc("/api/safemode", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			sub := subCache.get()
+			isSub := sub.active() && !sub.isGift()
+			st := safeMode.get()
+			writeJSON(w, http.StatusOK, map[string]any{
+				"enabled": st.Enabled, "country": st.Country,
+				"pinned": pinnedCountry(), "subscriber": isSub,
+				"locked": !isSub,
+			})
+			return
+		}
+		if r.Method != http.MethodPost {
+			writeErr(w, http.StatusMethodNotAllowed, "GET/POST only")
+			return
+		}
+		var req struct {
+			Enabled bool   `json:"enabled"`
+			Country string `json:"country"`
+		}
+		if err := decodeJSON(r, &req); err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid request")
+			return
+		}
+		country := normalizeCountryCode(req.Country)
+		if req.Enabled && country == "" {
+			// No country chosen: pin the default (current server's
+			// country, else fastest real-probed, else fastest pinged).
+			var cur *ServerEntry
+			if st := conn.status(); st["connected"] == true {
+				if id, ok := st["server_id"].(string); ok {
+					cur = store.getByID(id)
+				}
+			}
+			country = defaultCountryCode(store.getServers(), cur)
+		}
+		safeMode.set(req.Enabled, country)
+		sub := subCache.get()
+		isSub := sub.active() && !sub.isGift()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": true, "enabled": req.Enabled, "country": country,
+			"pinned": pinnedCountry(), "subscriber": isSub,
+			"locked": !isSub,
 		})
 	})
 
@@ -272,7 +377,7 @@ func registerAPI(mux *http.ServeMux, store *serverStore, conn *connection, auth 
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-		// Flush the response first, then disconnect (stop xray, restore
+		// Flush the response first, then disconnect (stop the core, restore
 		// the system proxy) and exit.
 		go func() {
 			time.Sleep(300 * time.Millisecond)
@@ -328,9 +433,12 @@ func registerAPI(mux *http.ServeMux, store *serverStore, conn *connection, auth 
 			p := vol.Percent
 			usagePct = &p
 		}
+		devStatus := auth.deviceStatus()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"signed_in":       email != "",
 			"email":           email,
+			"device_ok":       devStatus == "",
+			"device_status":   devStatus,
 			"status":          sub.Status,
 			"plan":            sub.Plan,
 			"subscriber":      sub.active() && !sub.isGift(),
@@ -410,10 +518,20 @@ func registerAPI(mux *http.ServeMux, store *serverStore, conn *connection, auth 
 				subCache.set(sub)
 				go auth.recordCodeRedemption(code, email)
 				redeemed.set(code, email)
+				// Unlock-all (user order 2026-12-10 ~01:51): after a
+				// redeem, ALL servers must become active at once.
+				// Force a server re-read right away and bind this
+				// device, so the UI rebuilds its locks from the fresh
+				// subscription instead of a stale cache (Android
+				// publishRedeemed / refreshSubscriptionAfterRedeem).
+				go bindDevice(email)
+				auth.refreshSubscription()
+				sub = subCache.get()
 				writeJSON(w, http.StatusOK, map[string]any{
 					"ok": true, "plan": sub.Plan, "status": sub.Status,
-					"expires_at":     sub.ExpiresAt.Format(time.RFC3339),
-					"remaining_days": sub.remainingDays(),
+					"expires_at":       sub.ExpiresAt.Format(time.RFC3339),
+					"remaining_days":   sub.remainingDays(),
+					"servers_unlocked": sub.active(),
 				})
 				return
 			case "unknown":
@@ -430,6 +548,9 @@ func registerAPI(mux *http.ServeMux, store *serverStore, conn *connection, auth 
 				return
 			case "not_yours":
 				writeErr(w, http.StatusForbidden, "این کد برای حساب دیگری صادر شده است")
+				return
+			case "device_mismatch":
+				writeErr(w, http.StatusForbidden, "این ایمیل روی دستگاه دیگری فعال است؛ کد را روی همان دستگاه ثبت کنید")
 				return
 			}
 		}
@@ -457,10 +578,14 @@ func registerAPI(mux *http.ServeMux, store *serverStore, conn *connection, auth 
 		subCache.set(sub)
 		redeemed.set(code, email)
 		go auth.recordCodeRedemption(code, email)
+		go bindDevice(email)
+		auth.refreshSubscription()
+		sub = subCache.get()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok": true, "plan": sub.Plan, "status": sub.Status,
-			"expires_at":     sub.ExpiresAt.Format(time.RFC3339),
-			"remaining_days": sub.remainingDays(),
+			"expires_at":       sub.ExpiresAt.Format(time.RFC3339),
+			"remaining_days":   sub.remainingDays(),
+			"servers_unlocked": sub.active(),
 		})
 	})
 
@@ -549,7 +674,7 @@ func registerAPI(mux *http.ServeMux, store *serverStore, conn *connection, auth 
 			return
 		}
 		if err := auth.signup(req.Email, req.Password); err != nil {
-			writeErr(w, http.StatusUnauthorized, err.Error())
+			writeErr(w, http.StatusUnauthorized, authErrorMessage(err.Error()))
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "email": auth.signedInEmail()})
@@ -569,7 +694,7 @@ func registerAPI(mux *http.ServeMux, store *serverStore, conn *connection, auth 
 			return
 		}
 		if err := auth.login(req.Email, req.Password); err != nil {
-			writeErr(w, http.StatusUnauthorized, err.Error())
+			writeErr(w, http.StatusUnauthorized, authErrorMessage(err.Error()))
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "email": auth.signedInEmail()})
@@ -656,7 +781,7 @@ func registerAPI(mux *http.ServeMux, store *serverStore, conn *connection, auth 
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "restarting": true})
 		// Exit promptly so the updater can replace the files. Flush the
-		// response first, then disconnect (stop xray, restore proxy).
+		// response first, then disconnect (stop the core, restore proxy).
 		go func() {
 			time.Sleep(600 * time.Millisecond)
 			conn.disconnect()

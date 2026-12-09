@@ -52,20 +52,20 @@ func TestCompareVersions(t *testing.T) {
 }
 
 func TestParseLinkVLESS(t *testing.T) {
-	raw := "vless://505997ba-cbdb-466e-a3ad-69c6a4553b38@151.101.25.242:80?path=/x&security=none&encryption=none&host=example.com&type=ws#Test"
+	raw := "vless://505997ba-cbdb-466e-a3ad-69c6a4553b38@151.101.25.242:443?path=/x&security=tls&encryption=none&host=example.com&type=ws&sni=example.com#Test"
 	e, err := parseLink(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e.Protocol != "vless" || e.Host != "151.101.25.242" || e.Port != 80 {
+	if e.Protocol != "vless" || e.Host != "151.101.25.242" || e.Port != 443 {
 		t.Errorf("unexpected entry: %+v", e)
 	}
-	out, err := buildOutbound(e)
+	out, err := singBoxOutbound(e)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out["protocol"] != "vless" {
-		t.Errorf("outbound protocol = %v", out["protocol"])
+	if out["type"] != "vless" {
+		t.Errorf("outbound type = %v", out["type"])
 	}
 }
 
@@ -78,7 +78,7 @@ func TestParseLinkTrojan(t *testing.T) {
 	if e.Protocol != "trojan" || e.Port != 443 {
 		t.Errorf("unexpected entry: %+v", e)
 	}
-	if _, err := buildOutbound(e); err != nil {
+	if _, err := singBoxOutbound(e); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -93,12 +93,12 @@ func TestParseLinkSS(t *testing.T) {
 	if e.Protocol != "ss" || e.Host != "5.6.7.8" || e.Port != 8388 {
 		t.Errorf("unexpected entry: %+v", e)
 	}
-	out, err := buildOutbound(e)
+	out, err := singBoxOutbound(e)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out["protocol"] != "shadowsocks" {
-		t.Errorf("outbound protocol = %v", out["protocol"])
+	if out["type"] != "shadowsocks" {
+		t.Errorf("outbound type = %v", out["type"])
 	}
 }
 
@@ -117,7 +117,7 @@ func TestParseLinkVMess(t *testing.T) {
 	if e.Protocol != "vmess" || e.Host != "9.9.9.9" || e.Port != 443 {
 		t.Errorf("unexpected entry: %+v", e)
 	}
-	if _, err := buildOutbound(e); err != nil {
+	if _, err := singBoxOutbound(e); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -222,7 +222,7 @@ func TestCountryFromRemark(t *testing.T) {
 func TestVerifyUpdateZip(t *testing.T) {
 	dir := t.TempDir()
 	good := dir + "/good.zip"
-	if err := writeZip(good, []string{"vpn5g.exe", "xray.exe", "README.md"}); err != nil {
+	if err := writeZip(good, []string{"vpn5g.exe", "README.md"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := verifyUpdateZip(good); err != nil {

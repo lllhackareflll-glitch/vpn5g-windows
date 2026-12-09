@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	appVersion     = "v1.1.47"
+	appVersion     = "v1.1.48"
 	proxyPort      = 10809
 	uiPort         = 17890
 	sessionMinutes = 30
@@ -46,6 +46,9 @@ func main() {
 	adImpressions.load()
 	redeemed.load()
 	usage.load()
+	safeMode.load()
+	// Create the per-install device id on first run (device binding).
+	_ = deviceStore.deviceID()
 
 	store := newServerStore()
 	auth := newAuthStore()

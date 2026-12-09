@@ -3,7 +3,8 @@
 Native Windows VPN app (no admin rights, no TUN driver, no console
 window). It fetches live VLESS / VMess / Trojan / Shadowsocks configs,
 ping-tests them, shows the 20 fastest for free (the rest are VIP), and
-routes traffic through the official Xray-core engine via the Windows
+routes traffic through an embedded sing-box core (Go library inside
+vpn5g.exe — no separate engine binary) via the Windows
 system proxy. Exactly like the Android app: same servers, same
 subscription, same codes, same ads.
 
@@ -11,7 +12,10 @@ subscription, same codes, same ads.
   browser on launch. Dark X-VPN style, Persian. A system-tray icon
   (tray) offers connect / disconnect / open / quit; the exe shows no
   console window (`-H=windowsgui`).
-- **Engine:** Xray-core v26.11.9 (`xray.exe` next to `vpn5g.exe`, downloaded
+- **Engine:** sing-box v1.14.8 as a Go library, embedded in `vpn5g.exe`
+  (self-contained: no `xray.exe`, no separate `sing-box.exe`). Config is
+  generated in-memory from the selected server; the mixed inbound
+  listens on 127.0.0.1:10809.
   by CI — never committed to this repo).
 - **Connection:** Windows system proxy
   (`HKCU\...\Internet Settings`, ProxyEnable + ProxyServer
@@ -21,7 +25,8 @@ subscription, same codes, same ads.
 - **Session:** 30 minutes for free users, auto-disconnect, live countdown
   in the UI. Subscribers (and gift tier while it lasts) have NO time
   limit and the full server pool (gift: 50 fastest).
-- **Speeds:** live download/upload from Xray's stats API (127.0.0.1:10810);
+- **Speeds:** live download/upload counted in-process by the embedded
+  core's traffic tracker (no stats API);
   unavailable speeds show "—", never a fake zero.
 - **Auth:** email + password register/login via Supabase (new project,
   same as Android 1.1.9+). One account per IP + email; the IP guard
@@ -79,17 +84,16 @@ pinging configs; the rest show as VIP.
 ## Build on Linux (cross-compile for Windows)
 
 ```sh
-export PATH=$HOME/go-install/go/bin:$PATH   # or wherever Go 1.25 lives
+export PATH=$HOME/go-install/go/bin:$PATH   # or wherever Go 1.27 lives
 go vet ./...
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -H=windowsgui" -o vpn5g.exe .
 ```
 
-Then place `xray.exe` (Xray-core v26.11.9 windows-64) next to `vpn5g.exe`:
+Then package the release zip (no engine binary to add — the sing-box
+core is a Go library inside `vpn5g.exe`):
 
 ```sh
-curl -sSL -o Xray-windows-64.zip https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-windows-64.zip
-unzip -o Xray-windows-64.zip xray.exe
-zip -j VPN5G-Windows.zip vpn5g.exe xray.exe README.md README-FA.md
+zip -j VPN5G-Windows.zip vpn5g.exe wpf-out/Vpn5gWpf.exe README.md README-FA.md
 ```
 
 ## Build on Windows
@@ -113,7 +117,7 @@ version + a **بروزرسانی** button.
 2. **Verify** — the zip must open and contain `vpn5g.exe` before anything
    is touched.
 3. **Apply** — the app writes `updater.bat` to the temp dir, launches it
-   detached, and exits. The updater waits for `vpn5g.exe` (and `xray.exe`)
+   detached, and exits. The updater waits for `vpn5g.exe`
    to exit, backs up the current `vpn5g.exe`, extracts the zip over the app
    folder, restores the backup on failure, restarts the app, and deletes
    itself. A failed download/apply leaves the button in place with the
@@ -130,7 +134,7 @@ API: `GET /api/update/check` (force with `?force=1`),
 | `/api/status` | GET | connected? current server, remaining seconds, subscription, speeds, update info |
 | `/api/servers` | GET | ping-tested servers (free/allowed flags, country, ping) |
 | `/api/connect` | POST | `{"server_id": "..."}` or `{"uri": "..."}` (extension); `{"via":"extension"}` skips the helper's own ad gate |
-| `/api/disconnect` | POST | stop xray, restore proxy |
+| `/api/disconnect` | POST | stop the embedded core, restore proxy |
 | `/api/stats` | GET | live speeds (down/up bps + totals + available) — the Chrome extension helper endpoint |
 | `/api/config` | GET | version, ports, session minutes, free limit |
 | `/api/subscription` | GET | effective subscription (status, plan, remaining days) |
@@ -152,11 +156,11 @@ API: `GET /api/update/check` (force with `?force=1`),
 main.go            entry: HTTP server, browser launch, tray, shutdown handling
 store.go           config fetching, sampling, ping-testing, 5-min refresh
 parse.go           VLESS/VMess/Trojan/SS parsing, country derivation,
-                   Xray outbound builders, Xray config writer (incl. stats API)
-xray.go            xray.exe child-process lifecycle
+                   sing-box outbound builders (singbox.go), in-memory config
+singbox.go         embedded sing-box core (library), in-memory config
 session.go         connection state + tunnel verification + failover +
                    30-minute timer (subscribers unlimited)
-stats.go           live speeds from Xray's stats API (xray api statsquery)
+stats.go           live speeds from the embedded core's traffic tracker
 proxy_*.go         Windows system proxy (registry) / non-Windows stub
 browser_*.go       open UI in default browser / stub
 tray.go            Windows system tray (connect/disconnect/open/quit)
@@ -181,7 +185,7 @@ icon.ico           tray icon (transparent 512 shield artwork)
 - The Supabase anon key in `auth.go` is a public client key by design
   (same key the Android app ships). No service_role key or DB password
   is in this repo — never add one.
-- `xray.exe` and the built `vpn5g.exe` are never committed (see
-  `.gitignore`); CI downloads Xray at build time.
+- The built `vpn5g.exe` is never committed (see `.gitignore`); the
+  tunnel core is a Go library, so there is no engine binary to download.
 
 Made by AREF KH — 2026 - 1405

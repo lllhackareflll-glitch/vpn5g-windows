@@ -1,7 +1,7 @@
 ﻿; TAHA VPN 5G — Windows installer (Inno Setup 6, Persian + English).
 ;
 ; Built by CI (see .github/workflows/build-windows.yml, job "installer"):
-;   1. the "build" job produces VPN5G-Windows.zip (vpn5g.exe + xray.exe +
+;   1. the "build" job produces VPN5G-Windows.zip (vpn5g.exe +
 ;      Vpn5gWpf.exe + README-FA.md);
 ;   2. the "dotnet" job builds the native WPF app (Vpn5gWpf.exe,
 ;      self-contained single-file, no .NET runtime needed on the PC);
@@ -18,7 +18,7 @@
 ; to match the Android 1.1.x series in v1.1.44; Android is at 1.1.43.) The UI is the native .NET WPF app (Vpn5gWpf.exe) — no WebView2,
 ; no browser, nothing extra to install. The old C++ launcher
 ; (launcher/vpn5g-ui.cpp) stays in the repo for history but is NOT
-; shipped anymore. The Go engine (vpn5g.exe + xray.exe) is unchanged
+; shipped anymore. The Go engine (vpn5g.exe) is unchanged
 ; and is started by the WPF app as a child process.
 ;
 ; Install is per-user (PrivilegesRequired=lowest, no admin / no UAC):
@@ -41,7 +41,7 @@
 ;
 ; This file must stay UTF-8 with BOM so the Persian text survives.
 
-#define AppVersion "1.1.47"
+#define AppVersion "1.1.48"
 #define AppName "TAHA VPN 5G"
 #define ExtensionID "piknplkcmlhcmpngpjobbcflldoeailb"
 
@@ -178,7 +178,6 @@ Name: "desktopicon"; Description: "{cm:DesktopIcon}"; GroupDescription: "{cm:Add
 [Files]
 Source: "staging\vpn5g.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\Vpn5gWpf.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\xray.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\nmhost.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\README-FA.md"; DestDir: "{app}"; Flags: ignoreversion
 ; Footer icons (extracted at setup time, shown on every wizard page).
@@ -205,7 +204,6 @@ Filename: "{sys}\curl.exe"; Parameters: "-s -m 5 -X POST http://127.0.0.1:17890/
 ; 2) Fallbacks: make sure no tunnel process survives the uninstall.
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM Vpn5gWpf.exe"; Flags: runhidden
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM vpn5g.exe"; Flags: runhidden
-Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM xray.exe"; Flags: runhidden
 
 [UninstallDelete]
 Type: files; Name: "{app}\com.taha97kh.vpn5g.json"

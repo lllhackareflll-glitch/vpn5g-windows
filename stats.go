@@ -1,27 +1,82 @@
+// stats.go — live tunnel speeds from the embedded sing-box core.
+//
+// The old code shelled out to `xray.exe api statsquery` once a second.
+// There is no xray.exe anymore, so the engine counts traffic itself: a
+// ConnectionTracker (the same hook sing-box's own v2rayapi StatsService
+// uses) wraps every connection routed to the "proxy" outbound and counts
+// bytes in both directions. Direction semantics match the old counters:
+//   uplink   = bytes read from the local client (upload to the server)
+//   downlink = bytes written back to the local client (download)
+// The counters are cumulative for the engine process lifetime; the
+// usage ledger re-bases whenever they move backwards (core restart),
+// exactly as it did for Xray restarts. When the query fails the speeds
+// are UNAVAILABLE — the UI shows "—", never a fake zero.
+
 package main
 
 import (
 	"context"
-	"encoding/json"
-	"os/exec"
-	"path/filepath"
-	"strconv"
-	"strings"
+	"net"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/sagernet/sing-box/adapter"
+	tun "github.com/sagernet/sing-tun"
+	"github.com/sagernet/sing/common/bufio"
+	N "github.com/sagernet/sing/common/network"
 )
 
-// stats.go — live tunnel speeds from Xray's stats API.
-//
-// The Xray config (see writeXrayConfig in parse.go) enables outbound
-// traffic stats and exposes the StatsService on 127.0.0.1:10810. While
-// connected, this poller runs `xray.exe api statsquery` once a second and
-// turns the CUMULATIVE counters into bytes/second rates. Xray's counters
-// are cumulative (they are NOT reset per query), so delta math is correct
-// here. When the query fails the speeds are UNAVAILABLE — the UI shows
-// "—", never a fake zero.
+// traffic is the process-wide byte counter for the "proxy" outbound.
+// Registered on the sing-box router before Start (see singbox.go).
+var traffic = &trafficTracker{}
 
-const xrayStatsPort = 10810
+type trafficTracker struct {
+	up   atomic.Int64 // uplink: read from the local client
+	down atomic.Int64 // downlink: written to the local client
+}
+
+var _ adapter.ConnectionTracker = (*trafficTracker)(nil)
+
+func (t *trafficTracker) RoutedConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, matchedRule adapter.Rule, matchOutbound adapter.Outbound) net.Conn {
+	if matchOutbound == nil || matchOutbound.Tag() != "proxy" {
+		return conn
+	}
+	return bufio.NewInt64CounterConn(conn, []*atomic.Int64{&t.up}, []*atomic.Int64{&t.down})
+}
+
+func (t *trafficTracker) RoutedPacketConnection(ctx context.Context, conn N.PacketConn, metadata adapter.InboundContext, matchedRule adapter.Rule, matchOutbound adapter.Outbound) N.PacketConn {
+	if matchOutbound == nil || matchOutbound.Tag() != "proxy" {
+		return conn
+	}
+	return bufio.NewInt64CounterPacketConn(conn, []*atomic.Int64{&t.up}, nil, []*atomic.Int64{&t.down}, nil)
+}
+
+func (t *trafficTracker) RoutedFlow(ctx context.Context, metadata adapter.InboundContext, matchedRule adapter.Rule, matchOutbound adapter.Outbound) tun.FlowTracker {
+	if matchOutbound == nil || matchOutbound.Tag() != "proxy" {
+		return nil
+	}
+	return &trafficFlowTracker{t: t}
+}
+
+// totals returns cumulative (downlink, uplink) byte totals.
+func (t *trafficTracker) totals() (down, up int64) {
+	return t.down.Load(), t.up.Load()
+}
+
+type trafficFlowTracker struct {
+	t *trafficTracker
+}
+
+var _ tun.FlowTracker = (*trafficFlowTracker)(nil)
+
+func (f *trafficFlowTracker) AttachFlow(handle tun.FlowHandle)     {}
+func (f *trafficFlowTracker) CountForward(n int)                   { f.t.up.Add(int64(n)) }
+func (f *trafficFlowTracker) CountReverse(n int)                   { f.t.down.Add(int64(n)) }
+func (f *trafficFlowTracker) FlowEstablished()                     {}
+func (f *trafficFlowTracker) CloseFlow(reason tun.FlowCloseReason) {}
+
+// --- speed sampling (same shape as before; only the source changed) ---
 
 type speedSample struct {
 	DownBps   int64     `json:"down_bps"`
@@ -69,37 +124,30 @@ func (p *statsPoller) start() {
 			case <-stopCh:
 				return
 			case <-t.C:
-				down, up, ok := queryXrayStats()
+				down, up := traffic.totals()
 				now := time.Now()
 				p.mu.Lock()
-				if ok {
-					s := speedSample{DownTotal: down, UpTotal: up, Available: true, UpdatedAt: now}
-					if lastDown >= 0 && !lastAt.IsZero() {
-						secs := now.Sub(lastAt).Seconds()
-						if secs > 0 {
-							s.DownBps = int64(float64(down-lastDown) / secs)
-							s.UpBps = int64(float64(up-lastUp) / secs)
-							if s.DownBps < 0 {
-								s.DownBps = 0
-							}
-							if s.UpBps < 0 {
-								s.UpBps = 0
-							}
+				s := speedSample{DownTotal: down, UpTotal: up, Available: true, UpdatedAt: now}
+				if lastDown >= 0 && !lastAt.IsZero() {
+					secs := now.Sub(lastAt).Seconds()
+					if secs > 0 {
+						s.DownBps = int64(float64(down-lastDown) / secs)
+						s.UpBps = int64(float64(up-lastUp) / secs)
+						if s.DownBps < 0 {
+							s.DownBps = 0
+						}
+						if s.UpBps < 0 {
+							s.UpBps = 0
 						}
 					}
-					p.current = s
-				} else {
-					p.current.Available = false
-					p.current.UpdatedAt = now
 				}
+				p.current = s
 				p.mu.Unlock()
-				if ok {
-					// Fold this tick into the volume ledger (Model B):
-					// usage accrues only while the tunnel runs, from
-					// these same real cumulative counters.
-					usage.noteSample(subCache.get(), down, up)
-					lastDown, lastUp, lastAt = down, up, now
-				}
+				// Fold this tick into the volume ledger (Model B):
+				// usage accrues only while the tunnel runs, from these
+				// same real cumulative counters.
+				usage.noteSample(subCache.get(), down, up)
+				lastDown, lastUp, lastAt = down, up, now
 			}
 		}
 	}()
@@ -115,48 +163,4 @@ func (p *statsPoller) stop() {
 	close(p.stopCh)
 	p.current = speedSample{}
 	p.mu.Unlock()
-}
-
-// queryXrayStats runs `xray.exe api statsquery` and returns the cumulative
-// proxy outbound uplink/downlink byte totals.
-func queryXrayStats() (down, up int64, ok bool) {
-	dir, err := exeDir()
-	if err != nil {
-		return 0, 0, false
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, filepath.Join(dir, "xray.exe"),
-		"api", "statsquery",
-		"--server=127.0.0.1:10810",
-		"--pattern", "outbound>>>proxy>>>traffic")
-	out, err := cmd.Output()
-	if err != nil {
-		return 0, 0, false
-	}
-	var res struct {
-		Stat []struct {
-			Name  string `json:"name"`
-			Value string `json:"value"`
-		} `json:"stat"`
-	}
-	if err := json.Unmarshal(out, &res); err != nil {
-		return 0, 0, false
-	}
-	found := false
-	for _, s := range res.Stat {
-		v, err := strconv.ParseInt(strings.TrimSpace(s.Value), 10, 64)
-		if err != nil {
-			continue
-		}
-		switch s.Name {
-		case "outbound>>>proxy>>>traffic>>>downlink":
-			down = v
-			found = true
-		case "outbound>>>proxy>>>traffic>>>uplink":
-			up = v
-			found = true
-		}
-	}
-	return down, up, found
 }

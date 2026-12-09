@@ -15,7 +15,7 @@ const (
 )
 
 // setSystemProxy enables (or disables) the Windows system proxy pointing at
-// the local Xray HTTP inbound. No admin rights needed: this is HKCU.
+// the local sing-box mixed inbound (127.0.0.1:10809). No admin rights needed: this is HKCU.
 func setSystemProxy(on bool) error {
 	k, err := registry.OpenKey(registry.CURRENT_USER, internetSettingsKey, registry.SET_VALUE)
 	if err != nil {

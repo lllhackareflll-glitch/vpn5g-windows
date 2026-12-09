@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// session.go — the VPN session: xray child process + system proxy +
+// session.go — the VPN session: embedded sing-box core + system proxy +
 // tunnel verification + failover + session timer.
 //
 // Subscribers (and the gift tier while it lasts) have NO 30-minute cutoff
@@ -24,10 +24,10 @@ import (
 // first) — it never reports a dead tunnel as connected.
 //
 // A live session is watched, too: a liveness watchdog re-verifies the
-// tunnel every 30 s (xray still running + exit IP still through the
+// tunnel every 30 s (core still running + exit IP still through the
 // proxy). If the tunnel dies mid-session it fails over to the pre-selected
 // standby config — the fastest allowed server in a different country,
-// kept warm by selection only (no second xray process) — and status
+// kept warm by selection only (no second core instance) — and status
 // reports reconnecting=true while it works. The watchdog never fights
 // the user: a manual disconnect, the 30-minute expiry, or the volume cap
 // ends the session and the watchdog stops with it.
@@ -36,7 +36,7 @@ type connection struct {
 	mu        sync.Mutex
 	store     *serverStore
 	auth      *authStore
-	xray      *xrayRunner
+	core      *coreRunner
 	active    bool
 	server    *ServerEntry
 	standby   *ServerEntry // pre-selected next config (fastest allowed, different country)
@@ -52,11 +52,11 @@ type connection struct {
 }
 
 func newConnection(s *serverStore, a *authStore) *connection {
-	return &connection{store: s, auth: a, xray: &xrayRunner{}}
+	return &connection{store: s, auth: a, core: &coreRunner{}}
 }
 
 // allowedServers returns the servers this user may use: free = 20 fastest,
-// gift = 50 fastest, subscriber = the whole pool.
+// gift = 100 fastest (Android GIFT_SERVER_COUNT), subscriber = the whole pool.
 func (c *connection) allowedServers() []*ServerEntry {
 	all := c.store.getServers()
 	sub := subCache.get()
@@ -64,8 +64,8 @@ func (c *connection) allowedServers() []*ServerEntry {
 		return all
 	}
 	if sub.isGift() {
-		if len(all) > 50 {
-			return all[:50]
+		if len(all) > 100 {
+			return all[:100]
 		}
 		return all
 	}
@@ -76,6 +76,13 @@ func (c *connection) allowedServers() []*ServerEntry {
 		}
 	}
 	return free
+}
+
+// autoCandidates is allowedServers filtered to the Safe Mode pin.
+// Automatic picks use this; an explicit manual pick bypasses the pin
+// (Android: a manual pick is never overridden).
+func (c *connection) autoCandidates() []*ServerEntry {
+	return filterByPin(c.allowedServers(), pinnedCountry())
 }
 
 func (c *connection) isAllowed(id string) bool {
@@ -119,15 +126,27 @@ func mustProxyURL(raw string) func(*http.Request) (*url.URL, error) {
 
 // verifyTunnel checks the tunnel really works: the exit IP through the
 // proxy must differ from the baseline, or (no baseline) be a valid IP.
+// Android parity (Vpn5gTunnelCheck): up to 3 rounds in a 25 s budget,
+// 7 s per fetch, 500 ms between rounds, primary API then ipify fallback
+// per round. A single 10 s fetch gave false negatives on slow servers.
 func verifyTunnel(baseline string) bool {
-	seen := fetchIPVia("http://127.0.0.1:10809", 10*time.Second)
-	if seen == "" {
-		return false
+	deadline := time.Now().Add(25 * time.Second)
+	for round := 0; round < 3; round++ {
+		seen := fetchIPVia("http://127.0.0.1:10809", 7*time.Second)
+		if seen != "" {
+			if baseline == "" {
+				return true
+			}
+			if seen != baseline {
+				return true
+			}
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(500 * time.Millisecond)
 	}
-	if baseline == "" {
-		return true
-	}
-	return seen != baseline
+	return false
 }
 
 // connectURI connects to a server built from a raw share link (used by the
@@ -145,7 +164,7 @@ func (c *connection) connectURI(e *ServerEntry) error {
 	c.baseline = baseline
 	candidates := []*ServerEntry{e}
 	seen := map[string]bool{e.ID: true}
-	for _, s := range c.allowedServers() {
+	for _, s := range c.autoCandidates() {
 		if len(candidates) >= 3 {
 			break
 		}
@@ -203,8 +222,11 @@ func (c *connection) connect(id string, userInitiated bool) error {
 			return errors.New("vip")
 		}
 	} else {
-		allowed := c.allowedServers()
+		allowed := c.autoCandidates()
 		if len(allowed) == 0 {
+			if pinnedCountry() != "" {
+				return errors.New("no server in the pinned country — try another country or turn Safe Mode off")
+			}
 			return errors.New("no server available")
 		}
 		first = allowed[0]
@@ -244,7 +266,10 @@ func (c *connection) candidatesFor(first *ServerEntry, exclude *ServerEntry) []*
 	if exclude != nil {
 		seen[exclude.ID] = true
 	}
-	for _, e := range c.allowedServers() {
+	// Filler candidates are auto-picks, so the Safe Mode pin applies to
+	// them (the manually chosen `first` is never overridden by the pin).
+	pool := c.autoCandidates()
+	for _, e := range pool {
 		if len(candidates) >= 3 {
 			break
 		}
@@ -256,7 +281,7 @@ func (c *connection) candidatesFor(first *ServerEntry, exclude *ServerEntry) []*
 			candidates = append(candidates, e)
 		}
 	}
-	for _, e := range c.allowedServers() {
+	for _, e := range pool {
 		if len(candidates) >= 3 {
 			break
 		}
@@ -271,14 +296,15 @@ func (c *connection) candidatesFor(first *ServerEntry, exclude *ServerEntry) []*
 
 // selectStandby pre-selects the best next config: the fastest allowed
 // server in a different country than the current one (or, failing that,
-// the fastest other server). Selection only — no second xray process.
+// the fastest other server). Selection only — no second core instance.
 // Caller must hold c.mu.
 func (c *connection) selectStandby() {
 	c.standby = nil
 	if c.server == nil {
 		return
 	}
-	for _, e := range c.allowedServers() {
+	pool := c.autoCandidates()
+	for _, e := range pool {
 		if e.ID == c.server.ID {
 			continue
 		}
@@ -287,7 +313,7 @@ func (c *connection) selectStandby() {
 			return
 		}
 	}
-	for _, e := range c.allowedServers() {
+	for _, e := range pool {
 		if e.ID != c.server.ID {
 			c.standby = e
 			return
@@ -296,15 +322,13 @@ func (c *connection) selectStandby() {
 }
 
 func (c *connection) tryConnect(e *ServerEntry, sub subscriptionInfo) error {
-	outbound, err := buildOutbound(e)
-	if err != nil {
-		return err
-	}
-	if err := c.xray.start(outbound); err != nil {
+	// The embedded core validates the config itself (validator.go) and
+	// refuses invalid links with a reason — no outbound is built here.
+	if err := c.core.start(e); err != nil {
 		return err
 	}
 	if err := setSystemProxy(true); err != nil {
-		c.xray.stop()
+		c.core.stop()
 		return err
 	}
 	c.active = true
@@ -321,7 +345,7 @@ func (c *connection) tryConnect(e *ServerEntry, sub subscriptionInfo) error {
 		c.stopTimer = make(chan struct{})
 		go c.watchdog(c.stopTimer, c.deadline)
 	}
-	// Mid-session liveness watchdog: notices a dead tunnel (xray died or
+	// Mid-session liveness watchdog: notices a dead tunnel (core died or
 	// the config died) and fails over to the standby config.
 	c.stopLiveness = make(chan struct{})
 	go c.livenessWatchdog(c.stopLiveness)
@@ -344,7 +368,7 @@ func (c *connection) watchdog(stop chan struct{}, deadline time.Time) {
 }
 
 // livenessWatchdog watches a live session: every 30 s it checks that
-// xray is still running and the tunnel still verifies. On failure it
+// the core is still running and the tunnel still verifies. On failure it
 // fails over to the standby config. It stops the moment the session ends
 // (manual disconnect, 30-minute expiry, volume cap) — it never resurrects
 // a session the user (or the rules) ended. After a failover it returns:
@@ -365,10 +389,19 @@ func (c *connection) livenessWatchdog(stop chan struct{}) {
 			c.selectStandby()
 			baseline := c.baseline
 			c.mu.Unlock()
-			if c.xray.running() && verifyTunnel(baseline) {
+			if c.core.running() && verifyTunnel(baseline) {
 				continue
 			}
-			log.Printf("tunnel liveness check failed — failing over")
+			// Confirm probe after 2 s before dropping a live session.
+			time.Sleep(2 * time.Second)
+			if !c.isActive() {
+				return
+			}
+			if c.core.running() && verifyTunnel(baseline) {
+				log.Printf("tunnel liveness recovered on confirm probe")
+				continue
+			}
+			log.Printf("tunnel liveness check failed (confirmed) — failing over")
 			c.failover()
 			return
 		}
@@ -391,7 +424,7 @@ func (c *connection) failover() {
 	standby := c.standby
 	baseline := c.baseline
 	c.reconnecting = true
-	// Stop the dead session's xray/proxy now (like connect() does before
+	// Stop the dead session's core/proxy now (like connect() does before
 	// its candidate loop) — but keep reconnecting armed: the failover
 	// owns the session until it succeeds or gives up.
 	c.disconnectLocked()
@@ -403,7 +436,7 @@ func (c *connection) failover() {
 	first := standby
 	if first == nil || first.ID == cur.ID {
 		first = nil
-		for _, e := range c.allowedServers() {
+		for _, e := range c.autoCandidates() {
 			if e.ID != cur.ID {
 				first = e
 				break
@@ -497,7 +530,7 @@ func (c *connection) disconnectLocked() {
 	// Persist the volume ledger now: the stats poller is stopped and no
 	// more usage will accrue for this session.
 	usage.save()
-	c.xray.stop()
+	c.core.stop()
 	_ = setSystemProxy(false)
 	c.active = false
 	c.server = nil

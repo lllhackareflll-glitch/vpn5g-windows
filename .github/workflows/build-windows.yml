@@ -83,19 +83,13 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.25'
+          go-version: '1.27'
 
       - name: Vet
         run: go vet ./...
 
       - name: Build vpn5g.exe (windows/amd64, CGO off, no console window)
         run: CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -H=windowsgui" -o vpn5g.exe .
-
-      - name: Download Xray-core v26.11.9 (windows-64)
-        run: |
-          curl -sSL -o Xray-windows-64.zip https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-windows-64.zip
-          unzip -o Xray-windows-64.zip xray.exe
-          ls -l xray.exe
 
       - name: Download WPF artifact
         uses: actions/download-artifact@v4
@@ -104,7 +98,7 @@ jobs:
           path: wpf-out
 
       - name: Package VPN5G-Windows.zip
-        run: zip -j VPN5G-Windows.zip vpn5g.exe xray.exe wpf-out/Vpn5gWpf.exe README.md README-FA.md
+        run: zip -j VPN5G-Windows.zip vpn5g.exe wpf-out/Vpn5gWpf.exe README.md README-FA.md
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -121,7 +115,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.25'
+          go-version: '1.27'
 
       - name: Build nmhost.exe (Native Messaging host)
         run: |
@@ -175,7 +169,7 @@ jobs:
           }
           if ($proc.ExitCode -ne 0) { throw "Silent install failed with exit code $($proc.ExitCode)" }
           $appDir = Join-Path $env:LOCALAPPDATA "Programs\TAHA VPN 5G"
-          foreach ($f in @("vpn5g.exe", "xray.exe", "Vpn5gWpf.exe", "nmhost.exe", "com.taha97kh.vpn5g.json")) {
+          foreach ($f in @("vpn5g.exe", "Vpn5gWpf.exe", "nmhost.exe", "com.taha97kh.vpn5g.json")) {
             if (-not (Test-Path (Join-Path $appDir $f))) { throw "$f missing after install in $appDir" }
           }
           $reg = Get-ItemProperty -Path "HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.taha97kh.vpn5g" -ErrorAction Stop

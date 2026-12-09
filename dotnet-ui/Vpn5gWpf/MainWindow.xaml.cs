@@ -207,15 +207,43 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>Servers are grouped by the Android app's section logic.</summary>
+    /// <summary>
+    /// Servers tab filter (Android FREE/SPECIAL/SANCTIONED tabs + search
+    /// on every tab): "free" = the free pool, "special" = subscriber
+    /// servers (locked ones stay visible as a teaser), "sanctioned" =
+    /// servers in sanctioned countries. Search matches name, country
+    /// (English or Persian), flag code and protocol.
+    /// </summary>
+    private string _serverSection = "free";
+    private readonly HashSet<string> _sanctionedCodes = new(StringComparer.OrdinalIgnoreCase);
+
     private bool FilterServer(object item)
     {
         if (item is not ServerDto s) return false;
+        var sectionOk = _serverSection switch
+        {
+            "special" => !(s.Free),
+            "sanctioned" => !string.IsNullOrEmpty(s.CountryCode) && _sanctionedCodes.Contains(s.CountryCode),
+            _ => s.Free,
+        };
+        if (!sectionOk) return false;
         if (string.IsNullOrWhiteSpace(_search)) return true;
         var q = _search.Trim();
         return (s.Name?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false)
             || (s.Country?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false)
+            || (s.CountryFa?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false)
+            || (s.CountryCode?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false)
             || (s.Protocol?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false);
+    }
+
+    private void ServerSectionButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button b || b.Tag is not string section) return;
+        _serverSection = section;
+        FreeTabButton.Style = section == "free" ? (Style)FindResource("NeuPrimaryButtonStyle") : (Style)FindResource("NeuGhostButtonStyle");
+        SpecialTabButton.Style = section == "special" ? (Style)FindResource("NeuPrimaryButtonStyle") : (Style)FindResource("NeuGhostButtonStyle");
+        SanctionedTabButton.Style = section == "sanctioned" ? (Style)FindResource("NeuPrimaryButtonStyle") : (Style)FindResource("NeuGhostButtonStyle");
+        CollectionViewSource.GetDefaultView(_servers).Refresh();
     }
 
     private string CachePath =>
@@ -271,6 +299,7 @@ public partial class MainWindow : Window
             _engineReady = true;
             await RefreshServersAsync().ConfigureAwait(false);
             await RefreshPlansAsync().ConfigureAwait(false);
+            await RefreshSafeModeAsync().ConfigureAwait(false);
             return;
         }
 
@@ -344,6 +373,7 @@ public partial class MainWindow : Window
         }
         await RefreshServersAsync().ConfigureAwait(false);
         await RefreshPlansAsync().ConfigureAwait(false);
+        await RefreshSafeModeAsync().ConfigureAwait(false);
     }
 
     private void SetEngineState(string text)
@@ -469,6 +499,15 @@ public partial class MainWindow : Window
             {
                 foreach (var s in res.Servers)
                     UpsertServer(s, isCacheLoad: false);
+                _sanctionedCodes.Clear();
+                foreach (var g in res.GroupsSanctioned)
+                    if (!string.IsNullOrEmpty(g.Code)) _sanctionedCodes.Add(g.Code);
+                if (res.Groups.Count > 0)
+                {
+                    _safeModeCountries = res.Groups;
+                    if (SafeModeCountryCombo.ItemsSource is null)
+                        SafeModeCountryCombo.ItemsSource = _safeModeCountries;
+                }
                 _serversLoaded = true;
                 ServersCountText.Text = res.Refreshing
                     ? $"{_servers.Count} سرور — در حال بروزرسانی…"
@@ -510,6 +549,10 @@ public partial class MainWindow : Window
             existing.Allowed = fresh.Allowed;
             if (!string.IsNullOrWhiteSpace(fresh.Name)) existing.Name = fresh.Name;
             if (!string.IsNullOrWhiteSpace(fresh.Country)) existing.Country = fresh.Country;
+            if (!string.IsNullOrWhiteSpace(fresh.CountryFa)) existing.CountryFa = fresh.CountryFa;
+            if (!string.IsNullOrWhiteSpace(fresh.Flag)) existing.Flag = fresh.Flag;
+            if (!string.IsNullOrWhiteSpace(fresh.CountryCode)) existing.CountryCode = fresh.CountryCode;
+            existing.TlsProven = fresh.TlsProven;
             if (!string.IsNullOrWhiteSpace(fresh.Protocol)) existing.Protocol = fresh.Protocol;
             return;
         }
@@ -712,7 +755,72 @@ public partial class MainWindow : Window
     }
 
     private async void RefreshServersButton_Click(object sender, RoutedEventArgs e)
-        => await RefreshServersAsync();
+    {
+        // Manual fast refresh (Android): the engine re-fetches + re-pings
+        // in the background (<=5 s) while the cached list stays visible.
+        _ = await _api.RefreshServersAsync().ConfigureAwait(false);
+        await RefreshServersAsync();
+        await Task.Delay(TimeSpan.FromSeconds(6));
+        await RefreshServersAsync();
+    }
+
+    // ------------------------------------------------------------ Safe Mode
+    private bool _safeModeLoading;
+    private List<CountryGroupDto> _safeModeCountries = new();
+
+    private async Task RefreshSafeModeAsync()
+    {
+        var st = await _api.GetSafeModeAsync().ConfigureAwait(false);
+        if (st is null) return;
+        Dispatcher.Invoke(() =>
+        {
+            _safeModeLoading = true;
+            try
+            {
+                SafeModeToggle.IsChecked = st.Enabled;
+                SafeModeCountryCombo.ItemsSource = _safeModeCountries;
+                SafeModeCountryCombo.SelectedValue = st.Country ?? "";
+                SafeModeLockedText.Visibility = st.Locked ? Visibility.Visible : Visibility.Collapsed;
+                SafeModeCountryCombo.IsEnabled = st.Enabled && !st.Locked;
+            }
+            finally { _safeModeLoading = false; }
+        });
+    }
+
+    private async void SafeModeToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (_safeModeLoading) return;
+        var enabled = SafeModeToggle.IsChecked == true;
+        var country = (SafeModeCountryCombo.SelectedValue as string) ?? "";
+        var st = await _api.SetSafeModeAsync(enabled, country).ConfigureAwait(false);
+        Dispatcher.Invoke(() =>
+        {
+            if (st is null) return;
+            _safeModeLoading = true;
+            try
+            {
+                SafeModeToggle.IsChecked = st.Enabled;
+                SafeModeCountryCombo.SelectedValue = st.Country ?? "";
+                SafeModeLockedText.Visibility = st.Locked ? Visibility.Visible : Visibility.Collapsed;
+                SafeModeCountryCombo.IsEnabled = st.Enabled && !st.Locked;
+                SafeModeNote.Text = st.Locked
+                    ? "حالت امن فقط برای مشترکین ویژه فعال می‌شود."
+                    : st.Enabled
+                        ? $"حالت امن روشن — اتصال فقط به {(string.IsNullOrEmpty(st.Country) ? "کشور انتخاب‌شده" : st.Country)}"
+                        : "حالت امن خاموش است.";
+            }
+            finally { _safeModeLoading = false; }
+        });
+    }
+
+    private async void SafeModeCountryCombo_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (_safeModeLoading) return;
+        if (SafeModeToggle.IsChecked != true) return;
+        var country = (SafeModeCountryCombo.SelectedValue as string) ?? "";
+        if (string.IsNullOrEmpty(country)) return;
+        await _api.SetSafeModeAsync(true, country).ConfigureAwait(false);
+    }
 
     private async void GiftOpenButton_Click(object sender, RoutedEventArgs e)
     {
@@ -733,10 +841,11 @@ public partial class MainWindow : Window
                 GiftMsg.Visibility = Visibility.Visible;
                 GiftError.Visibility = Visibility.Collapsed;
                 await RefreshAccountTabAsync();
+                await RefreshServersAsync();
             }
             else
             {
-                GiftError.Text = "کد نامعتبر است یا قبلاً استفاده شده.";
+                GiftError.Text = string.IsNullOrWhiteSpace(res.Error) ? "کد نامعتبر است یا قبلاً استفاده شده." : res.Error;
                 GiftError.Visibility = Visibility.Visible;
                 GiftMsg.Visibility = Visibility.Collapsed;
             }
@@ -798,14 +907,17 @@ public partial class MainWindow : Window
         {
             if (res.Ok)
             {
-                RedeemMsg.Text = "اشتراک فعال شد ✅";
+                RedeemMsg.Text = "اشتراک فعال شد ✅ — همه‌ی سرورها باز شد.";
                 RedeemMsg.Visibility = Visibility.Visible;
                 RedeemError.Visibility = Visibility.Collapsed;
+                // Unlock-all: the engine already forced a subscription
+                // re-read; rebuild the account tab and the server locks.
                 await RefreshAccountTabAsync();
+                await RefreshServersAsync();
             }
             else
             {
-                RedeemError.Text = "کد نامعتبر است یا قبلاً استفاده شده.";
+                RedeemError.Text = string.IsNullOrWhiteSpace(res.Error) ? "کد نامعتبر است یا قبلاً استفاده شده." : res.Error;
                 RedeemError.Visibility = Visibility.Visible;
                 RedeemMsg.Visibility = Visibility.Collapsed;
             }
@@ -836,9 +948,7 @@ public partial class MainWindow : Window
             }
             else
             {
-                AuthErrorText.Text = res.Error == "invalid_password"
-                    ? "ایمیل یا رمز عبور اشتباه است."
-                    : "ورود انجام نشد؛ دوباره تلاش کنید.";
+                AuthErrorText.Text = string.IsNullOrWhiteSpace(res.Error) ? "ورود انجام نشد؛ دوباره تلاش کنید." : res.Error;
                 AuthErrorText.Visibility = Visibility.Visible;
             }
         });
@@ -861,9 +971,7 @@ public partial class MainWindow : Window
             }
             else
             {
-                AuthErrorText.Text = res.Error == "email_exists"
-                    ? "این ایمیل قبلاً ثبت شده است؛ وارد شوید."
-                    : "ثبت‌نام انجام نشد؛ دوباره تلاش کنید.";
+                AuthErrorText.Text = string.IsNullOrWhiteSpace(res.Error) ? "ثبت‌نام انجام نشد؛ دوباره تلاش کنید." : res.Error;
                 AuthErrorText.Visibility = Visibility.Visible;
             }
         });

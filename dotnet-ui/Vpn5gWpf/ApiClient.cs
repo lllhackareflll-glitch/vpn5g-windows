@@ -66,6 +66,8 @@ public sealed class ServerDto : INotifyPropertyChanged
     private bool _allowed;
     private string? _name;
     private string? _country;
+    private string? _countryFa;
+    private string? _flag;
     private string? _protocol;
 
     [JsonPropertyName("id")] public string Id { get; set; } = "";
@@ -79,8 +81,22 @@ public sealed class ServerDto : INotifyPropertyChanged
     public string? Country
     {
         get => _country;
-        set { if (_country != value) { _country = value; OnPropertyChanged(); } }
+        set { if (_country != value) { _country = value; OnPropertyChanged(); OnPropertyChanged(nameof(GroupKey)); } }
     }
+    [JsonPropertyName("country_code")] public string? CountryCode { get; set; }
+    [JsonPropertyName("country_fa")]
+    public string? CountryFa
+    {
+        get => _countryFa;
+        set { if (_countryFa != value) { _countryFa = value; OnPropertyChanged(); OnPropertyChanged(nameof(GroupKey)); } }
+    }
+    [JsonPropertyName("flag")]
+    public string? Flag
+    {
+        get => _flag;
+        set { if (_flag != value) { _flag = value; OnPropertyChanged(); OnPropertyChanged(nameof(GroupKey)); } }
+    }
+    [JsonPropertyName("tls_proven")] public bool TlsProven { get; set; }
     [JsonPropertyName("name")]
     public string? Name
     {
@@ -110,14 +126,24 @@ public sealed class ServerDto : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// Group key for the server list: free servers first, locked servers as
-    /// a teaser section (Android free-tab rule — the locked pool stays visible).
+    /// Group key for the server list: the country (flag + Persian name),
+    /// like Android's country sections. The tab filter (free / special /
+    /// sanctioned) decides which servers are shown; inside a tab they are
+    /// grouped by country.
     /// </summary>
     public string GroupKey
-        => Allowed ? "سرورهای رایگان" : "سرورهای ویژه (قفل) — برای فعال‌سازی به ربات مراجعه کنید";
+        => $"{Flag ?? ""} {CountryFa ?? Country ?? "سایر"}".Trim();
 
     private void OnPropertyChanged([CallerMemberName] string? name = null)
         => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+}
+
+public sealed class CountryGroupDto
+{
+    [JsonPropertyName("code")] public string? Code { get; set; }
+    [JsonPropertyName("label")] public string? Label { get; set; }
+    [JsonPropertyName("flag")] public string? Flag { get; set; }
+    [JsonPropertyName("count")] public int Count { get; set; }
 }
 
 public sealed class ServersDto
@@ -126,6 +152,19 @@ public sealed class ServersDto
     [JsonPropertyName("count")] public int Count { get; set; }
     [JsonPropertyName("updated_at")] public string? UpdatedAt { get; set; }
     [JsonPropertyName("refreshing")] public bool Refreshing { get; set; }
+    [JsonPropertyName("groups")] public List<CountryGroupDto> Groups { get; set; } = new();
+    [JsonPropertyName("groups_premium")] public List<CountryGroupDto> GroupsPremium { get; set; } = new();
+    [JsonPropertyName("groups_sanctioned")] public List<CountryGroupDto> GroupsSanctioned { get; set; } = new();
+}
+
+/// <summary>Instagram Safe Mode state (GET/POST /api/safemode).</summary>
+public sealed class SafeModeDto
+{
+    [JsonPropertyName("enabled")] public bool Enabled { get; set; }
+    [JsonPropertyName("country")] public string? Country { get; set; }
+    [JsonPropertyName("pinned")] public string? Pinned { get; set; }
+    [JsonPropertyName("subscriber")] public bool Subscriber { get; set; }
+    [JsonPropertyName("locked")] public bool Locked { get; set; }
 }
 
 public sealed class AdDto
@@ -180,6 +219,8 @@ public sealed class SubscriptionDto
     [JsonPropertyName("remaining_gb")] public double? RemainingGb { get; set; }
     [JsonPropertyName("usage_percent")] public double? UsagePercent { get; set; }
     [JsonPropertyName("volume_exceeded")] public bool VolumeExceeded { get; set; }
+    [JsonPropertyName("device_ok")] public bool DeviceOk { get; set; }
+    [JsonPropertyName("device_status")] public string? DeviceStatus { get; set; }
 }
 
 public sealed class PlanDto
@@ -216,6 +257,7 @@ public sealed class RedeemResult
     public string? Error { get; set; }
     public string? Plan { get; set; }
     public int RemainingDays { get; set; }
+    public bool ServersUnlocked { get; set; }
 }
 
 public sealed class AuthStatusDto
@@ -331,6 +373,30 @@ public sealed class ApiClient : IDisposable
     public Task<ServersDto?> GetServersAsync(CancellationToken ct = default)
         => GetAsync<ServersDto>("/api/servers", ct);
 
+    /// <summary>POST /api/servers/refresh — manual fast refresh (≤5 s).</summary>
+    public async Task<bool> RefreshServersAsync(CancellationToken ct = default)
+    {
+        var el = await PostJsonAsync("/api/servers/refresh", new { }, ct).ConfigureAwait(false);
+        return el is not null && ElBool(el.Value, "ok");
+    }
+
+    public Task<SafeModeDto?> GetSafeModeAsync(CancellationToken ct = default)
+        => GetAsync<SafeModeDto>("/api/safemode", ct);
+
+    public async Task<SafeModeDto?> SetSafeModeAsync(bool enabled, string country, CancellationToken ct = default)
+    {
+        var el = await PostJsonAsync("/api/safemode", new { enabled, country = country ?? "" }, ct).ConfigureAwait(false);
+        if (el is null) return null;
+        return new SafeModeDto
+        {
+            Enabled = ElBool(el.Value, "enabled"),
+            Country = ElString(el.Value, "country"),
+            Pinned = ElString(el.Value, "pinned"),
+            Subscriber = ElBool(el.Value, "subscriber"),
+            Locked = ElBool(el.Value, "locked"),
+        };
+    }
+
     public Task<StatsDto?> GetStatsAsync(CancellationToken ct = default)
         => GetAsync<StatsDto>("/api/stats", ct);
 
@@ -418,6 +484,8 @@ public sealed class ApiClient : IDisposable
         };
         if (e.TryGetProperty("remaining_days", out var d) && d.ValueKind == JsonValueKind.Number)
             result.RemainingDays = d.GetInt32();
+        if (e.TryGetProperty("servers_unlocked", out var u) && u.ValueKind == JsonValueKind.True)
+            result.ServersUnlocked = true;
         return result;
     }
 
