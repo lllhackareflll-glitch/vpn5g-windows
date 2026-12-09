@@ -9,6 +9,10 @@
 ;      installer/staging/;
 ;   4. ISCC compiles this script into "TAHA VPN 5G Setup.exe".
 ;
+; v1.1.46: WPF crash fix — PollOnceAsync UI touches now go through
+; Dispatcher.Invoke; DispatcherUnhandledException is marked handled so
+; one UI-thread error can never kill the app again.
+;
 ; v1.1.45: Android parity — liveness watchdog + standby failover +
 ; startup gift ad + 30-minute reconnect ad. (Renumbered from 2.3.0
 ; to match the Android 1.1.x series in v1.1.44; Android is at 1.1.43.) The UI is the native .NET WPF app (Vpn5gWpf.exe) — no WebView2,
@@ -37,7 +41,7 @@
 ;
 ; This file must stay UTF-8 with BOM so the Persian text survives.
 
-#define AppVersion "1.1.45"
+#define AppVersion "1.1.46"
 #define AppName "TAHA VPN 5G"
 #define ExtensionID "piknplkcmlhcmpngpjobbcflldoeailb"
 

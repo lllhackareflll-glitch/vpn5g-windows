@@ -37,7 +37,14 @@ public partial class App : System.Windows.Application
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
             LogCrash(args.ExceptionObject as Exception, "AppDomain.UnhandledException");
         DispatcherUnhandledException += (_, args) =>
+        {
             LogCrash(args.Exception, "DispatcherUnhandledException");
+            // Never let one UI-thread exception kill the whole app: log it
+            // and keep running. (1.1.46: PollOnceAsync used to crash the
+            // app on every launch; the poll itself is fixed too, this is
+            // the safety net so no future transient UI error can do it.)
+            args.Handled = true;
+        };
         LogStartup();
 
         // Persian-first formatting (prices, GB, dates) on every thread.
