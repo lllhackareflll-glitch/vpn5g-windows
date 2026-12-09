@@ -108,7 +108,8 @@
       showInterstitial(res.ad, res.duration_seconds || 10);
       return;
     }
-    showError($('home-error'), res.error || 'اتصال ناموفق بود');
+    // Never surface the raw engine error: always the same Persian line.
+    showError($('home-error'), 'اتصال ناموفق بود؛ سرور دیگری را امتحان کنید.');
   }
 
   // ---- Interstitial ad (countdown on performance.now — never the wall clock) ----

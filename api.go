@@ -477,6 +477,42 @@ func registerAPI(mux *http.ServeMux, store *serverStore, conn *connection, auth 
 		}
 		_ = decodeJSON(r, &req)
 		adGate.markAdViewed()
+		// A watched ad pays the 30-minute reconnect debt, if any.
+		adGate.clearReconnectAdDue()
+		recordAdShown(req.AdID, auth.signedInEmail(), auth)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+
+	// GET /api/ads/startup — the gift ad for the startup flow (Android
+	// 1.1.43): first ad after every app start, free users only, while
+	// due (~5 s, 3 completed views per device). Null when nothing is due.
+	mux.HandleFunc("/api/ads/startup", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeErr(w, http.StatusMethodNotAllowed, "GET only")
+			return
+		}
+		ad := pickStartupGiftAd(subCache.get())
+		if ad == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ad": nil})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ad": ad, "duration_seconds": ad.Duration,
+		})
+	})
+
+	// POST /api/ads/startup-viewed — the startup gift ad countdown
+	// completed. Records the impression (towards the 3-view cap) but does
+	// NOT mark the connect ad gate: the gift ad is not a connect ad.
+	mux.HandleFunc("/api/ads/startup-viewed", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeErr(w, http.StatusMethodNotAllowed, "POST only")
+			return
+		}
+		var req struct {
+			AdID string `json:"ad_id"`
+		}
+		_ = decodeJSON(r, &req)
 		recordAdShown(req.AdID, auth.signedInEmail(), auth)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})

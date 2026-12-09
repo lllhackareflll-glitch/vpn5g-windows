@@ -22,6 +22,15 @@ import (
 // at least return a valid IP). On a failed verification the app fails over
 // to the next server automatically (max 3 attempts, different country
 // first) — it never reports a dead tunnel as connected.
+//
+// A live session is watched, too: a liveness watchdog re-verifies the
+// tunnel every 30 s (xray still running + exit IP still through the
+// proxy). If the tunnel dies mid-session it fails over to the pre-selected
+// standby config — the fastest allowed server in a different country,
+// kept warm by selection only (no second xray process) — and status
+// reports reconnecting=true while it works. The watchdog never fights
+// the user: a manual disconnect, the 30-minute expiry, or the volume cap
+// ends the session and the watchdog stops with it.
 
 type connection struct {
 	mu        sync.Mutex
@@ -30,10 +39,16 @@ type connection struct {
 	xray      *xrayRunner
 	active    bool
 	server    *ServerEntry
+	standby   *ServerEntry // pre-selected next config (fastest allowed, different country)
+	baseline  string       // direct (non-VPN) exit IP seen at connect time
 	startedAt time.Time
 	deadline  time.Time
 	unlimited bool
-	stopTimer chan struct{}
+	// reconnecting is true while the liveness watchdog is failing over;
+	// /api/status exposes it so the UI can show «در حال اتصال مجدد…».
+	reconnecting bool
+	stopTimer    chan struct{}
+	stopLiveness chan struct{}
 }
 
 func newConnection(s *serverStore, a *authStore) *connection {
@@ -127,6 +142,7 @@ func (c *connection) connectURI(e *ServerEntry) error {
 	}
 	sub := subCache.get()
 	baseline := fetchIPVia("", 5*time.Second)
+	c.baseline = baseline
 	candidates := []*ServerEntry{e}
 	seen := map[string]bool{e.ID: true}
 	for _, s := range c.allowedServers() {
@@ -175,6 +191,7 @@ func (c *connection) connect(id string, userInitiated bool) error {
 	sub := subCache.get()
 
 	baseline := fetchIPVia("", 5*time.Second)
+	c.baseline = baseline
 
 	var first *ServerEntry
 	if id != "" {
@@ -195,30 +212,7 @@ func (c *connection) connect(id string, userInitiated bool) error {
 
 	// Candidate order: the chosen server first, then the fastest allowed
 	// servers (different country first), up to 3 attempts total.
-	candidates := []*ServerEntry{first}
-	seen := map[string]bool{first.ID: true}
-	for _, e := range c.allowedServers() {
-		if len(candidates) >= 3 {
-			break
-		}
-		if seen[e.ID] {
-			continue
-		}
-		seen[e.ID] = true
-		if e.Country != first.Country {
-			candidates = append(candidates, e)
-		}
-	}
-	for _, e := range c.allowedServers() {
-		if len(candidates) >= 3 {
-			break
-		}
-		if seen[e.ID] {
-			continue
-		}
-		seen[e.ID] = true
-		candidates = append(candidates, e)
-	}
+	candidates := c.candidatesFor(first, nil)
 
 	var lastErr error
 	for _, e := range candidates {
@@ -241,6 +235,66 @@ func (c *connection) connect(id string, userInitiated bool) error {
 	return lastErr
 }
 
+// candidatesFor orders the failover candidates: the given server first,
+// then the fastest allowed servers (different country first), up to 3
+// total. exclude (e.g. a just-died server) never appears in the list.
+func (c *connection) candidatesFor(first *ServerEntry, exclude *ServerEntry) []*ServerEntry {
+	candidates := []*ServerEntry{first}
+	seen := map[string]bool{first.ID: true}
+	if exclude != nil {
+		seen[exclude.ID] = true
+	}
+	for _, e := range c.allowedServers() {
+		if len(candidates) >= 3 {
+			break
+		}
+		if seen[e.ID] {
+			continue
+		}
+		seen[e.ID] = true
+		if e.Country != first.Country {
+			candidates = append(candidates, e)
+		}
+	}
+	for _, e := range c.allowedServers() {
+		if len(candidates) >= 3 {
+			break
+		}
+		if seen[e.ID] {
+			continue
+		}
+		seen[e.ID] = true
+		candidates = append(candidates, e)
+	}
+	return candidates
+}
+
+// selectStandby pre-selects the best next config: the fastest allowed
+// server in a different country than the current one (or, failing that,
+// the fastest other server). Selection only — no second xray process.
+// Caller must hold c.mu.
+func (c *connection) selectStandby() {
+	c.standby = nil
+	if c.server == nil {
+		return
+	}
+	for _, e := range c.allowedServers() {
+		if e.ID == c.server.ID {
+			continue
+		}
+		if e.Country != c.server.Country {
+			c.standby = e
+			return
+		}
+	}
+	for _, e := range c.allowedServers() {
+		if e.ID != c.server.ID {
+			c.standby = e
+			return
+		}
+	}
+}
+
 func (c *connection) tryConnect(e *ServerEntry, sub subscriptionInfo) error {
 	outbound, err := buildOutbound(e)
 	if err != nil {
@@ -257,6 +311,9 @@ func (c *connection) tryConnect(e *ServerEntry, sub subscriptionInfo) error {
 	c.server = e
 	c.startedAt = time.Now()
 	c.unlimited = sub.active()
+	// Keep the next config warm behind the current one so a mid-session
+	// failure can fail over fast (see livenessWatchdog / failover).
+	c.selectStandby()
 	if c.unlimited {
 		c.deadline = time.Time{}
 	} else {
@@ -264,6 +321,10 @@ func (c *connection) tryConnect(e *ServerEntry, sub subscriptionInfo) error {
 		c.stopTimer = make(chan struct{})
 		go c.watchdog(c.stopTimer, c.deadline)
 	}
+	// Mid-session liveness watchdog: notices a dead tunnel (xray died or
+	// the config died) and fails over to the standby config.
+	c.stopLiveness = make(chan struct{})
+	go c.livenessWatchdog(c.stopLiveness)
 	speeds.start()
 	return nil
 }
@@ -274,9 +335,140 @@ func (c *connection) watchdog(stop chan struct{}, deadline time.Time) {
 	select {
 	case <-t.C:
 		log.Println("30-minute session expired, auto-disconnecting")
+		// The next user-initiated reconnect owes one fullscreen ad
+		// (Android 30-minute reconnect rule).
+		adGate.noteTimerExpiry()
 		c.disconnect()
 	case <-stop:
 	}
+}
+
+// livenessWatchdog watches a live session: every 30 s it checks that
+// xray is still running and the tunnel still verifies. On failure it
+// fails over to the standby config. It stops the moment the session ends
+// (manual disconnect, 30-minute expiry, volume cap) — it never resurrects
+// a session the user (or the rules) ended. After a failover it returns:
+// the recovered session has its own watchdog now.
+func (c *connection) livenessWatchdog(stop chan struct{}) {
+	t := time.NewTicker(30 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+			if !c.isActive() {
+				return
+			}
+			// Refresh the standby so it tracks server-list refreshes.
+			c.mu.Lock()
+			c.selectStandby()
+			baseline := c.baseline
+			c.mu.Unlock()
+			if c.xray.running() && verifyTunnel(baseline) {
+				continue
+			}
+			log.Printf("tunnel liveness check failed — failing over")
+			c.failover()
+			return
+		}
+	}
+}
+
+// failover switches a dead session to the standby config (then the
+// fastest allowed servers, different country first), up to 3 attempts.
+// It never fights the user: if the session was ended while it worked
+// (manual disconnect, 30-minute expiry, volume cap), it stops at once
+// and leaves the tunnel down. While it runs, status reports
+// reconnecting=true so the UI can show «در حال اتصال مجدد…».
+func (c *connection) failover() {
+	c.mu.Lock()
+	if !c.active {
+		c.mu.Unlock()
+		return
+	}
+	cur := c.server
+	standby := c.standby
+	baseline := c.baseline
+	c.reconnecting = true
+	// Stop the dead session's xray/proxy now (like connect() does before
+	// its candidate loop) — but keep reconnecting armed: the failover
+	// owns the session until it succeeds or gives up.
+	c.disconnectLocked()
+	c.reconnecting = true
+	c.mu.Unlock()
+
+	// First candidate: the pre-selected standby; otherwise the fastest
+	// allowed server other than the dead one.
+	first := standby
+	if first == nil || first.ID == cur.ID {
+		first = nil
+		for _, e := range c.allowedServers() {
+			if e.ID != cur.ID {
+				first = e
+				break
+			}
+		}
+	}
+	if first == nil {
+		// No other server exists: stay disconnected.
+		c.mu.Lock()
+		c.reconnecting = false
+		c.mu.Unlock()
+		return
+	}
+	candidates := c.candidatesFor(first, cur)
+	sub := subCache.get()
+	var lastErr error
+	for _, cand := range candidates {
+		c.mu.Lock()
+		// reconnecting is cleared only by an external session end
+		// (disconnectLocked); if it is gone, the user (or a rule)
+		// ended the session while we worked — stop at once.
+		if !c.reconnecting {
+			c.mu.Unlock()
+			return
+		}
+		if err := c.tryConnect(cand, sub); err != nil {
+			lastErr = err
+			log.Printf("failover to %s failed: %v", cand.Name, err)
+			c.mu.Unlock()
+			continue
+		}
+		c.mu.Unlock()
+		// Verification runs unlocked so /api/status keeps answering
+		// (and can report reconnecting) mid-failover.
+		if verifyTunnel(baseline) {
+			c.mu.Lock()
+			if c.active && c.server == cand && c.reconnecting {
+				log.Printf("failed over to %s (%s, %dms) — tunnel verified", cand.Name, cand.Country, cand.PingMs)
+				c.reconnecting = false
+				c.selectStandby()
+				c.mu.Unlock()
+				return
+			}
+			// Session changed underneath us — stop, don't fight it.
+			c.mu.Unlock()
+			return
+		}
+		log.Printf("tunnel verification failed for %s, trying next", cand.Name)
+		c.mu.Lock()
+		if !c.reconnecting {
+			// Session ended while we verified.
+			c.mu.Unlock()
+			return
+		}
+		c.disconnectLocked()
+		c.reconnecting = true
+		c.mu.Unlock()
+		lastErr = errors.New("tunnel verification failed")
+	}
+	// All candidates failed: report disconnected.
+	c.mu.Lock()
+	c.disconnectLocked()
+	c.reconnecting = false
+	c.mu.Unlock()
+	log.Printf("failover failed: all candidates dead (%v)", lastErr)
 }
 
 func (c *connection) disconnect() {
@@ -297,6 +489,10 @@ func (c *connection) disconnectLocked() {
 		close(c.stopTimer)
 		c.stopTimer = nil
 	}
+	if c.stopLiveness != nil {
+		close(c.stopLiveness)
+		c.stopLiveness = nil
+	}
 	speeds.stop()
 	// Persist the volume ledger now: the stats poller is stopped and no
 	// more usage will accrue for this session.
@@ -305,6 +501,9 @@ func (c *connection) disconnectLocked() {
 	_ = setSystemProxy(false)
 	c.active = false
 	c.server = nil
+	c.standby = nil
+	c.baseline = ""
+	c.reconnecting = false
 	c.unlimited = false
 }
 
@@ -315,6 +514,7 @@ func (c *connection) status() map[string]any {
 	sub := subCache.get()
 	st := map[string]any{
 		"connected":       c.active,
+		"reconnecting":    c.reconnecting,
 		"session_minutes": sessionMinutes,
 		"unlimited":       c.unlimited,
 		"subscriber":      sub.active() && !sub.isGift(),

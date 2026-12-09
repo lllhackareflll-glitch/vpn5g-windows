@@ -52,6 +52,7 @@ public partial class MainWindow : Window
     private bool _adDialogOpen;
     private string? _adServerId;
     private string? _adId;
+    private bool _startupGiftAdShown;
     private DateTime _lastManualDisconnect = DateTime.MinValue;
     private int _pollFailures;
     private int _announcementSeq;
@@ -67,8 +68,8 @@ public partial class MainWindow : Window
         _autoStart = ReadAutoStart();
 
         AutoStartToggle.IsChecked = _autoStart;
-        AboutText.Text = "نسخه 2.3.0 — برنامه‌ی بومی ویندوز (WPF). بدون مرورگر و بدون نصب چیزی اضافه.";
-        UpdateSettingsText.Text = "نسخه‌ی فعلی 2.3.0 است. هر ۶۰ ثانیه خودکار بررسی می‌شود.";
+        AboutText.Text = "نسخه 1.1.45 — برنامه‌ی بومی ویندوز (WPF). بدون مرورگر و بدون نصب چیزی اضافه.";
+        UpdateSettingsText.Text = "نسخه‌ی فعلی 1.1.45 است. هر ۶۰ ثانیه خودکار بررسی می‌شود.";
         SearchBox.Text = "جستجوی سرور یا کشور…";
 
         // Server list: grouped (free / locked) and sorted by ping, ascending.
@@ -102,6 +103,7 @@ public partial class MainWindow : Window
             await RefreshAccountTabAsync();
             await LoadProfileLinksAsync();
             await LoadAnnouncementAsync();
+            await MaybeShowStartupGiftAdAsync();
         };
         Closing += MainWindow_Closing;
         Closed += (_, _) =>
@@ -411,17 +413,25 @@ public partial class MainWindow : Window
         }
         else
         {
-            StatusText.Text = "قطع است";
+            // While the engine is failing over to the standby config, show
+            // "reconnecting" instead of "disconnected" — the tunnel is
+            // coming back on its own, not dead.
+            var reconnecting = s.Reconnecting;
+            StatusText.Text = reconnecting ? "در حال اتصال مجدد…" : "قطع است";
             PowerButton.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0xCB, 0xD5, 0xE1));
             StatusDot.Fill = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x94, 0xA3, 0xB8));
-            ServerLine.Text = _selectedServerId is not null
-                ? "سرور انتخاب شده — برای اتصال دکمه را بزنید"
-                : "سروری انتخاب نشده — از تب سرورها یکی را انتخاب کنید";
+            ServerLine.Text = reconnecting
+                ? "اتصال قطع شد؛ در حال اتصال به سرور دیگر…"
+                : (_selectedServerId is not null
+                    ? "سرور انتخاب شده — برای اتصال دکمه را بزنید"
+                    : "سروری انتخاب نشده — از تب سرورها یکی را انتخاب کنید");
             SpeedsPanel.Visibility = Visibility.Collapsed;
             CountdownPanel.Visibility = Visibility.Collapsed;
             UnlimitedNote.Visibility = Visibility.Collapsed;
             StatusBarSpeeds.Text = "";
-            StatusBarText.Text = "قطع است — از تب سرورها یک سرور را انتخاب کنید";
+            StatusBarText.Text = reconnecting
+                ? "در حال اتصال مجدد…"
+                : "قطع است — از تب سرورها یک سرور را انتخاب کنید";
         }
     }
 
@@ -500,6 +510,8 @@ public partial class MainWindow : Window
     // ------------------------------------------------------- connect/disconnect
     private async void PowerButton_Click(object sender, RoutedEventArgs e)
     {
+        // The engine is already failing over — don't start a second connect.
+        if (_status?.Reconnecting == true) return;
         if (_status?.Connected == true)
         {
             await UserDisconnectAsync("power");
@@ -511,6 +523,8 @@ public partial class MainWindow : Window
 
     private async Task TrayConnectAsync()
     {
+        // The engine is already failing over — don't start a second connect.
+        if (_status?.Reconnecting == true) return;
         // Tray connect: if the user already disconnected manually (less than
         // 5 s ago), do nothing — manual disconnect must stick.
         if ((DateTime.UtcNow - _lastManualDisconnect).TotalSeconds < 5) return;
@@ -594,6 +608,38 @@ public partial class MainWindow : Window
         {
             _connectInFlight = false;
         }
+    }
+
+    // ------------------------------------------------------- startup gift ad
+    /// <summary>
+    /// Startup gift ad (Android 1.1.43 parity): the gift ad is the FIRST ad
+    /// after every app start, for free users while due (~5 s, 3 completed
+    /// views per device). Watching it only records the view — it never
+    /// triggers a connect. Once per app start, best effort: if the engine's
+    /// remote config hasn't arrived yet, the ad simply stays due for the
+    /// next start.
+    /// </summary>
+    private async Task MaybeShowStartupGiftAdAsync()
+    {
+        if (_startupGiftAdShown) return;
+        _startupGiftAdShown = true;
+        var res = await _api.GetStartupGiftAdAsync().ConfigureAwait(false);
+        if (res?.Ad is null) return;
+        Dispatcher.Invoke(() => ShowStartupGiftAdDialog(res.Ad!, res.DurationSeconds));
+    }
+
+    private void ShowStartupGiftAdDialog(AdDto ad, int durationSeconds)
+    {
+        if (_adDialogOpen) return; // a connect ad is showing; the gift stays due for next start
+        _adDialogOpen = true;
+        var dlg = new AdWindow(_api, ad, durationSeconds) { Owner = this };
+        dlg.Completed += async (_, _) =>
+        {
+            _adDialogOpen = false;
+            if (ad.Id is not null) await _api.StartupAdViewedAsync(ad.Id).ConfigureAwait(false);
+        };
+        dlg.Cancelled += (_, _) => { _adDialogOpen = false; };
+        dlg.Show();
     }
 
     private void ShowAdDialog(AdDto ad, int durationSeconds)
@@ -875,7 +921,7 @@ public partial class MainWindow : Window
         {
             UpdateSettingsText.Text = snap.UpdateAvailable
                 ? $"نسخه‌ی جدید {snap.LatestVersion} موجود است."
-                : "نسخه‌ی فعلی 2.3.0 است؛ جدیدترین نسخه را دارید.";
+                : "نسخه‌ی فعلی 1.1.45 است؛ جدیدترین نسخه را دارید.";
             if (snap.UpdateAvailable)
             {
                 UpdateBanner.Visibility = Visibility.Visible;
@@ -1006,7 +1052,7 @@ public partial class MainWindow : Window
         await UpdateBannerTickAsync(force: true);
         UpdateSettingsText.Text = UpdateBanner.Visibility == Visibility.Visible
             ? UpdateSettingsText.Text
-            : "نسخه‌ی فعلی 2.3.0 است؛ جدیدترین نسخه را دارید.";
+            : "نسخه‌ی فعلی 1.1.45 است؛ جدیدترین نسخه را دارید.";
     }
 
     private void OpenFolderButton_Click(object sender, RoutedEventArgs e)

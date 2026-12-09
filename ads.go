@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -115,6 +116,31 @@ type adState struct {
 	mu              sync.Mutex
 	connectAttempts int  // user-initiated connects only
 	adViewed        bool // the current attempt already watched its ad
+	reconnectAdDue  bool // next user connect owes one ad (30-minute timer expiry)
+}
+
+// noteTimerExpiry marks that the next user-initiated connect must show
+// one fullscreen ad first (Android 30-minute reconnect rule). Called by
+// the session watchdog when a free session expires.
+func (s *adState) noteTimerExpiry() {
+	s.mu.Lock()
+	s.reconnectAdDue = true
+	s.mu.Unlock()
+}
+
+// clearReconnectAdDue drops the owed reconnect ad — used when the ad was
+// watched, or when the user turns out to be exempt (subscriber/gift).
+func (s *adState) clearReconnectAdDue() {
+	s.mu.Lock()
+	s.reconnectAdDue = false
+	s.mu.Unlock()
+}
+
+// reconnectAdOwed reports whether the next user connect owes one ad.
+func (s *adState) reconnectAdOwed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reconnectAdDue
 }
 
 var adGate = &adState{}
@@ -210,6 +236,13 @@ func userAdDue(ad userAdRemote, now time.Time) bool {
 	return inHourWindows(ad.HourWindows, now)
 }
 
+// isGiftAd reports whether a user ad is the gift-code ad (id "gift-…").
+// The gift creative is shown only by the startup flow — never in the
+// regular connect interstitial rotation.
+func isGiftAd(id string) bool {
+	return strings.HasPrefix(id, "gift-")
+}
+
 // pickAd returns the ad to show before this connect (nil = no ad).
 // A due user ad wins over the admin interstitial. Subscribers and the
 // gift tier skip when applies_to_free_only (the default).
@@ -222,18 +255,25 @@ func pickAd(sub subscriptionInfo) *adChoice {
 	if !inter.Enabled {
 		return nil
 	}
-	// Subscribers + gift skip by default.
+	// Subscribers + gift skip by default — and a skipped user never owes
+	// the reconnect ad.
 	if inter.AppliesToFreeOnly == nil || *inter.AppliesToFreeOnly {
 		if sub.active() {
+			adGate.clearReconnectAdDue()
 			return nil
 		}
 	}
-	from := inter.ShowFromConnectNum
-	if from <= 0 {
-		from = 2
-	}
-	if adGate.attempts() < from {
-		return nil
+	// 30-minute reconnect: the next user connect after a timer expiry
+	// owes ONE fullscreen ad, whatever the connect count is.
+	force := adGate.reconnectAdOwed()
+	if !force {
+		from := inter.ShowFromConnectNum
+		if from <= 0 {
+			from = 2
+		}
+		if adGate.attempts() < from {
+			return nil
+		}
 	}
 	if adGate.viewed() {
 		return nil
@@ -241,6 +281,10 @@ func pickAd(sub subscriptionInfo) *adChoice {
 	duration := clampDuration(inter.DurationSeconds)
 	now := time.Now()
 	for _, ua := range ads.UserAds {
+		// The gift creative never enters the interstitial rotation.
+		if isGiftAd(ua.ID) {
+			continue
+		}
 		if userAdDue(ua, now) {
 			return &adChoice{
 				ID: ua.ID, Text: ua.Text, ImageURL: ua.ImageURL,
@@ -256,6 +300,33 @@ func pickAd(sub subscriptionInfo) *adChoice {
 		ID: id, Text: inter.Text, ImageURL: inter.ImageURL,
 		LinkURL: inter.LinkURL, Duration: duration, IsUserAd: false,
 	}
+}
+
+// pickStartupGiftAd returns the gift ad for the startup flow (Android
+// 1.1.43 rule): the FIRST ad after every app start, for free users while
+// due, ~5 seconds, capped at 3 completed views per device. Subscribers
+// and the gift tier never see it.
+func pickStartupGiftAd(sub subscriptionInfo) *adChoice {
+	if sub.active() {
+		return nil
+	}
+	ads := remoteCfg.ads()
+	if ads == nil {
+		return nil
+	}
+	now := time.Now()
+	for _, ua := range ads.UserAds {
+		if !isGiftAd(ua.ID) {
+			continue
+		}
+		if userAdDue(ua, now) {
+			return &adChoice{
+				ID: ua.ID, Text: ua.Text, ImageURL: ua.ImageURL,
+				LinkURL: ua.LinkURL, Duration: 5, IsUserAd: true,
+			}
+		}
+	}
+	return nil
 }
 
 // recordAdShown stores the impression locally and reports the view

@@ -15,6 +15,7 @@ namespace Vpn5gWpf;
 public sealed class StatusDto
 {
     [JsonPropertyName("connected")] public bool Connected { get; set; }
+    [JsonPropertyName("reconnecting")] public bool Reconnecting { get; set; }
     [JsonPropertyName("session_minutes")] public int SessionMinutes { get; set; }
     [JsonPropertyName("unlimited")] public bool Unlimited { get; set; }
     [JsonPropertyName("subscriber")] public bool Subscriber { get; set; }
@@ -143,6 +144,12 @@ public sealed class ConnectResult
     public string? Telegram { get; set; }
     public AdDto? Ad { get; set; }
     public int DurationSeconds { get; set; }
+}
+
+public sealed class StartupAdResponse
+{
+    [JsonPropertyName("ad")] public AdDto? Ad { get; set; }
+    [JsonPropertyName("duration_seconds")] public int DurationSeconds { get; set; }
 }
 
 public sealed class StatsDto
@@ -417,6 +424,16 @@ public sealed class ApiClient : IDisposable
     public async Task AdsViewedAsync(string? adId)
     {
         try { await PostJsonAsync("/api/ads/viewed", new { ad_id = adId ?? "" }).ConfigureAwait(false); } catch { }
+    }
+
+    /// <summary>Startup gift ad (GET /api/ads/startup): null when nothing is due.</summary>
+    public Task<StartupAdResponse?> GetStartupGiftAdAsync(CancellationToken ct = default)
+        => GetAsync<StartupAdResponse>("/api/ads/startup", ct);
+
+    /// <summary>Startup gift ad countdown completed: records the view only — never a connect.</summary>
+    public async Task StartupAdViewedAsync(string? adId)
+    {
+        try { await PostJsonAsync("/api/ads/startup-viewed", new { ad_id = adId ?? "" }).ConfigureAwait(false); } catch { }
     }
 
     public async Task AdsClickAsync(string? adId)

@@ -9,8 +9,9 @@
 ;      installer/staging/;
 ;   4. ISCC compiles this script into "TAHA VPN 5G Setup.exe".
 ;
-; v1.1.44: renumbered from 2.3.0 to match the Android 1.1.x series
-; (Android is at 1.1.43). The UI is the native .NET WPF app (Vpn5gWpf.exe) — no WebView2,
+; v1.1.45: Android parity — liveness watchdog + standby failover +
+; startup gift ad + 30-minute reconnect ad. (Renumbered from 2.3.0
+; to match the Android 1.1.x series in v1.1.44; Android is at 1.1.43.) The UI is the native .NET WPF app (Vpn5gWpf.exe) — no WebView2,
 ; no browser, nothing extra to install. The old C++ launcher
 ; (launcher/vpn5g-ui.cpp) stays in the repo for history but is NOT
 ; shipped anymore. The Go engine (vpn5g.exe + xray.exe) is unchanged
@@ -36,7 +37,7 @@
 ;
 ; This file must stay UTF-8 with BOM so the Persian text survives.
 
-#define AppVersion "1.1.44"
+#define AppVersion "1.1.45"
 #define AppName "TAHA VPN 5G"
 #define ExtensionID "piknplkcmlhcmpngpjobbcflldoeailb"
 
