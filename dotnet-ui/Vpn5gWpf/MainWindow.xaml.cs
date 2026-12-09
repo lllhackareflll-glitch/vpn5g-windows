@@ -68,8 +68,8 @@ public partial class MainWindow : Window
         _autoStart = ReadAutoStart();
 
         AutoStartToggle.IsChecked = _autoStart;
-        AboutText.Text = "نسخه 1.1.46 — برنامه‌ی بومی ویندوز (WPF). بدون مرورگر و بدون نصب چیزی اضافه.";
-        UpdateSettingsText.Text = "نسخه‌ی فعلی 1.1.46 است. هر ۶۰ ثانیه خودکار بررسی می‌شود.";
+        AboutText.Text = "نسخه 1.1.47 — برنامه‌ی بومی ویندوز (WPF). بدون مرورگر و بدون نصب چیزی اضافه.";
+        UpdateSettingsText.Text = "نسخه‌ی فعلی 1.1.47 است. هر ۶۰ ثانیه خودکار بررسی می‌شود.";
         SearchBox.Text = "جستجوی سرور یا کشور…";
 
         // Server list: grouped (free / locked) and sorted by ping, ascending.
@@ -932,7 +932,7 @@ public partial class MainWindow : Window
         {
             UpdateSettingsText.Text = snap.UpdateAvailable
                 ? $"نسخه‌ی جدید {snap.LatestVersion} موجود است."
-                : "نسخه‌ی فعلی 1.1.46 است؛ جدیدترین نسخه را دارید.";
+                : "نسخه‌ی فعلی 1.1.47 است؛ جدیدترین نسخه را دارید.";
             if (snap.UpdateAvailable)
             {
                 UpdateBanner.Visibility = Visibility.Visible;
@@ -1063,7 +1063,7 @@ public partial class MainWindow : Window
         await UpdateBannerTickAsync(force: true);
         UpdateSettingsText.Text = UpdateBanner.Visibility == Visibility.Visible
             ? UpdateSettingsText.Text
-            : "نسخه‌ی فعلی 1.1.46 است؛ جدیدترین نسخه را دارید.";
+            : "نسخه‌ی فعلی 1.1.47 است؛ جدیدترین نسخه را دارید.";
     }
 
     private void OpenFolderButton_Click(object sender, RoutedEventArgs e)

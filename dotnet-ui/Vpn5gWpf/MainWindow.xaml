@@ -31,7 +31,7 @@
         <TextBlock Text="TAHA VPN 5G" FontSize="22" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"/>
         <TextBlock Text="4ref.ai" FontSize="13" Foreground="{StaticResource NeuMutedBrush}" VerticalAlignment="Bottom" Margin="8,0,0,3"/>
       </StackPanel>
-      <TextBlock x:Name="VersionText" Grid.Column="1" Text="v1.1.46" FontSize="12" Foreground="{StaticResource NeuMutedBrush}" VerticalAlignment="Center"/>
+      <TextBlock x:Name="VersionText" Grid.Column="1" Text="v1.1.47" FontSize="12" Foreground="{StaticResource NeuMutedBrush}" VerticalAlignment="Center"/>
     </Grid>
 
     <!-- Announcement bar -->

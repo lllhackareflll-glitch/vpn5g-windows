@@ -626,15 +626,34 @@ func (a *authStore) validateAndRedeemCode(code, email string) (string, string, t
 	if err != nil || rcode < 200 || rcode > 299 {
 		return "", "", time.Time{}, false
 	}
+	// The RPC returns {"ok": bool, "reason": "...", "tier", "plan",
+	// "gift_hours", "applied", "expires_at"} — it never returns a
+	// "status" field. Parsing "status" here used to leave it empty, so
+	// /api/redeem fell through to the published-codes fallback and every
+	// server-side-only code came back 404 even though the RPC had
+	// already consumed and applied it.
 	var out struct {
-		Status    string `json:"status"`
+		OK        bool   `json:"ok"`
+		Reason    string `json:"reason"`
 		Plan      string `json:"plan"`
 		ExpiresAt string `json:"expires_at"`
 	}
 	if err := json.Unmarshal(body, &out); err != nil {
 		return "", "", time.Time{}, false
 	}
-	return strings.ToLower(strings.TrimSpace(out.Status)), out.Plan, parseExpiresAt(out.ExpiresAt), true
+	if out.OK {
+		return "ok", out.Plan, parseExpiresAt(out.ExpiresAt), true
+	}
+	switch strings.ToLower(strings.TrimSpace(out.Reason)) {
+	case "already_redeemed":
+		return "already_used", "", time.Time{}, true
+	case "expired":
+		return "expired", "", time.Time{}, true
+	case "exhausted":
+		return "exhausted", "", time.Time{}, true
+	default: // "not_found", "invalid_email", or anything unknown
+		return "unknown", "", time.Time{}, true
+	}
 }
 
 // recordCodeRedemption stores a redemption row server-side (the bot uses
