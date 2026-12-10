@@ -64,9 +64,19 @@ const (
 	// fastPingStartDeadline: no new ping starts after this (Android
 	// FAST_PING_START_DEADLINE_MS = 2500).
 	fastPingStartDeadline = 2500 * time.Millisecond
+	// First launch (empty store): the ping pass gets a longer budget —
+	// the list must actually appear, so more candidates get attempted
+	// before the deadline cuts the round short.
+	firstLaunchPingTimeout       = 3 * time.Second
+	firstLaunchPingStartDeadline = 10 * time.Second
 	// tlsProbeCandidates: fastest N get the TCP+TLS handshake probe.
 	tlsProbeCandidates = 24
 )
+
+// fastHTTPClient is the shared client for the fast-path fetches
+// (fetchSubscription / fetchExtraSources), 4 s per source. A package
+// var so tests can swap its Transport and simulate a dead network.
+var fastHTTPClient = &http.Client{Timeout: fastFetchTimeout}
 
 //go:embed bundled-servers.json
 var bundledServersJSON []byte
@@ -153,6 +163,18 @@ type serverStore struct {
 	servers    []*ServerEntry
 	updatedAt  time.Time
 	refreshing bool
+	// Last refresh outcome, for the UI's empty state: what the last
+	// refresh fetched/published and why it may have come up empty.
+	lastRefreshAt        time.Time
+	lastRefreshFetched   int
+	lastRefreshPublished int
+	lastRefreshErr       string // "" | "fetch_failed"
+}
+
+func (s *serverStore) refreshStatus() (fetched, published int, err string, at time.Time) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.lastRefreshFetched, s.lastRefreshPublished, s.lastRefreshErr, s.lastRefreshAt
 }
 
 func newServerStore() *serverStore {
@@ -218,9 +240,12 @@ func (s *serverStore) loadDiskCache() {
 		if err != nil || validateEntry(e) != ValidationOK {
 			continue
 		}
-		if c.PingMs <= 0 {
+		if c.PingMs < 0 {
 			continue
 		}
+		// PingMs == 0 (unmeasured) loads too: an unmeasured server is
+		// shown as "—" and re-measured by the sweep, never dropped
+		// just because its last ping never happened.
 		e.PingMs = c.PingMs
 		e.Free = c.Free
 		e.TLSProven = c.TLSProven
@@ -242,6 +267,11 @@ func (s *serverStore) saveDiskCache() {
 	list := make([]*ServerEntry, len(s.servers))
 	copy(list, s.servers)
 	s.mu.RUnlock()
+	// Never persist an empty publish: a crash or a failed refresh must
+	// not wipe the last good cache with an empty file.
+	if len(list) == 0 {
+		return
+	}
 	p, err := serverCachePath()
 	if err != nil {
 		return
@@ -289,6 +319,7 @@ func (s *serverStore) refreshFast() {
 	}()
 
 	stored := s.getServers()
+	firstLaunch := len(stored) == 0
 	storedByURI := map[string]*ServerEntry{}
 	for _, e := range stored {
 		storedByURI[e.URI] = e
@@ -342,68 +373,96 @@ func (s *serverStore) refreshFast() {
 		log.Printf("refresh: dropped %d invalid configs", invalid)
 	}
 
+	refreshErr := ""
 	if len(all) == 0 {
-		if len(stored) == 0 {
+		if firstLaunch {
 			// Nothing fetched and no cache: bundled snapshot fallback.
+			// This is what makes first launch work with no network.
 			for _, e := range bundledServers() {
 				add(e)
 			}
 		}
 		if len(all) == 0 {
+			refreshErr = "fetch_failed"
 			log.Printf("refresh: all sources failed, keeping %d stored servers", len(stored))
+			s.setRefreshStatus(0, len(stored), refreshErr)
 			return
 		}
 	}
 
-	// Fast ping: 32 workers, 1.5 s per host, no new ping starts after
-	// 2.5 s. Unreached candidates keep their stored profile+delay
-	// (carry-over) instead of being dropped.
-	live, unreached := pingEntriesDeadline(all, fastPingTimeout, fastPingStartDeadline)
-	for _, e := range unreached {
+	// Carry over stored pings so a server the deadline does not reach
+	// keeps its last measured delay instead of showing as unmeasured.
+	for _, e := range all {
 		if old, ok := storedByURI[e.URI]; ok && old.PingMs > 0 {
 			e.PingMs = old.PingMs
 			e.TLSProven = old.TLSProven
-			live = append(live, e)
 		}
 	}
-	// No-shrink merge: keep every stored server not proven dead.
-	dead := map[string]bool{}
-	for _, e := range all {
-		dead[e.URI] = true
-	}
-	for _, e := range live {
-		delete(dead, e.URI)
-	}
+
+	// No-shrink merge: keep every stored server — a refresh never
+	// drops anything. The background sweep is the only thing that
+	// removes a server, and only when it freshly proves it dead.
+	published := all
 	for _, e := range stored {
-		if !dead[e.URI] {
-			found := false
-			for _, l := range live {
-				if l.URI == e.URI {
-					found = true
-					break
-				}
-			}
-			if !found && e.PingMs > 0 {
-				live = append(live, e)
-			}
+		if !seen[e.URI] {
+			published = append(published, e)
+			seen[e.URI] = true
 		}
 	}
 
-	sortServersForDisplay(live)
-	applyFreeFlags(live)
-
+	// Publish the fetched candidates IMMEDIATELY — the list must appear
+	// on first launch even before any ping has run. Unmeasured servers
+	// show ping "—" until the pass below measures them; the UI polls
+	// /api/servers every second and fills the pings in as they land.
+	sortServersForDisplay(published)
+	applyFreeFlags(published)
 	s.mu.Lock()
-	s.servers = live
+	s.servers = published
+	s.updatedAt = time.Now()
+	s.mu.Unlock()
+	s.setRefreshStatus(len(all), len(published), refreshErr)
+	log.Printf("refresh: %d servers published immediately (%d fetched)", len(published), len(all))
+
+	// Fast ping: 32 workers; on first launch the budget is longer
+	// (10 s start deadline, 3 s per host) so the round actually
+	// reaches most candidates instead of dropping them as "unreached"
+	// forever. Unreached candidates stay in the published list as
+	// unmeasured — the sweep measures them.
+	pingTimeout := fastPingTimeout
+	pingDeadline := fastPingStartDeadline
+	if firstLaunch {
+		pingTimeout = firstLaunchPingTimeout
+		pingDeadline = firstLaunchPingStartDeadline
+	}
+	live, _ := pingEntriesDeadline(published, pingTimeout, pingDeadline)
+	// Ping results land in place (the same entry pointers the UI
+	// already shows), so re-sort + re-flag and persist — never an
+	// empty save.
+	sortServersForDisplay(published)
+	applyFreeFlags(published)
+	s.mu.Lock()
+	s.servers = published
 	s.updatedAt = time.Now()
 	s.mu.Unlock()
 	s.saveDiskCache()
-	log.Printf("refresh: %d servers published (%d live this round)", len(live), len(live))
+	s.setRefreshStatus(len(all), len(published), refreshErr)
+	log.Printf("refresh: %d servers published (%d live this round)", len(published), len(live))
 
 	// Real-probe the fastest 24 in the background (Android standby
 	// liveness): TCP + TLS handshake; TLS-proven servers rank first for
 	// free-20 and auto-pick. The list is already published — this only
 	// refines the ranking.
-	go s.probeTLS(live)
+	go s.probeTLS(published)
+}
+
+// setRefreshStatus records the last refresh outcome for the UI.
+func (s *serverStore) setRefreshStatus(fetched, published int, err string) {
+	s.mu.Lock()
+	s.lastRefreshFetched = fetched
+	s.lastRefreshPublished = published
+	s.lastRefreshErr = err
+	s.lastRefreshAt = time.Now()
+	s.mu.Unlock()
 }
 
 // sortServersForDisplay orders by (TLS-proven first, ping asc). Ping <= 0
@@ -443,6 +502,21 @@ func applyFreeFlags(list []*ServerEntry) {
 		}
 		e.Free = true
 		n++
+	}
+	// Provisional fill (1.1.49): on first launch nothing is measured
+	// yet — fill the remaining free slots with unmeasured servers
+	// (ping == 0, shown as "—") so the free tab is never empty.
+	// Proven-dead (ping < 0) is never free. A connect to an
+	// unmeasured server is verified by the tunnel check and fails over
+	// if the server is dead, so this cannot strand the user.
+	for _, e := range ordered {
+		if n >= freeLimit {
+			break
+		}
+		if e.PingMs == 0 {
+			e.Free = true
+			n++
+		}
 	}
 }
 
@@ -684,11 +758,28 @@ func fetchLiveConfigs() []*ServerEntry {
 
 // bundledServers parses the embedded snapshot (built at release time
 // from live_configs.json) for first run with no cache and no network.
+// Current shape is []liveEntry objects; a plain string array of share
+// links is also accepted, so a snapshot regenerated in the old shape
+// still works instead of silently yielding zero servers (1.1.48 bug:
+// the file was a string array but this unmarshalled []liveEntry,
+// errored, and returned nil).
 func bundledServers() []*ServerEntry {
 	var entries []liveEntry
-	if err := json.Unmarshal(bundledServersJSON, &entries); err != nil {
+	if err := json.Unmarshal(bundledServersJSON, &entries); err == nil {
+		return parseBundledEntries(entries)
+	}
+	var links []string
+	if err := json.Unmarshal(bundledServersJSON, &links); err != nil {
 		return nil
 	}
+	var objs []liveEntry
+	for _, ln := range links {
+		objs = append(objs, liveEntry{URI: ln})
+	}
+	return parseBundledEntries(objs)
+}
+
+func parseBundledEntries(entries []liveEntry) []*ServerEntry {
 	var out []*ServerEntry
 	for _, le := range entries {
 		if le.URI == "" {
@@ -704,8 +795,7 @@ func bundledServers() []*ServerEntry {
 // fetchExtraSources reads app_config.json's `config_sources` field when
 // present. An unreachable file is treated as "no extra sources".
 func fetchExtraSources() []string {
-	client := &http.Client{Timeout: fastFetchTimeout}
-	resp, err := client.Get(appConfigURL)
+	resp, err := fastHTTPClient.Get(appConfigURL)
 	if err != nil {
 		return nil
 	}
@@ -726,8 +816,7 @@ func fetchExtraSources() []string {
 // link lines), samples at most maxSample lines when maxSample > 0, and
 // parses the links.
 func fetchSubscription(url string, maxSample int) []*ServerEntry {
-	client := &http.Client{Timeout: fastFetchTimeout}
-	resp, err := client.Get(url)
+	resp, err := fastHTTPClient.Get(url)
 	if err != nil {
 		return nil
 	}
@@ -799,7 +888,9 @@ func entryID(uri string) string {
 // ones that answered with the measured latency, plus the ones the start
 // deadline did not reach (unreached — NOT dead). When startDeadline is
 // 0 there is no deadline: every candidate is attempted.
-// HARD RULE: configs with no ping are NEVER shown.
+// Unmeasured configs (no ping yet) ARE shown, with ping "—"; only
+// servers the sweep freshly proves dead are ever removed (1.1.49 —
+// the old "no ping is NEVER shown" rule starved first launch).
 func pingEntriesDeadline(in []*ServerEntry, timeout time.Duration, startDeadline time.Duration) (live, unreached []*ServerEntry) {
 	start := time.Now()
 	jobs := make(chan *ServerEntry)

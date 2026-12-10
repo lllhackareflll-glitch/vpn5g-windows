@@ -1,0 +1,19 @@
+<Window x:Class="Vpn5gWpf.LanguagePickerWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="VPN 5G" Width="420" Height="400" MinWidth="380" MinHeight="360"
+        WindowStartupLocation="CenterScreen" FlowDirection="RightToLeft"
+        Background="{StaticResource NeuBackgroundBrush}" Icon="icon.ico">
+  <!-- First-launch language picker (Android 1.1.41 parity): the user
+       picks the language FIRST; only then does the app open, in that
+       language. The choice is remembered, so this shows once. Each
+       language's name is shown in its own language. -->
+  <StackPanel Margin="32,40,32,24" VerticalAlignment="Center">
+    <TextBlock Text="زبان برنامه را انتخاب کنید" FontSize="20" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}" TextAlignment="Center" TextWrapping="Wrap"/>
+    <TextBlock Text="Choose your language" FontSize="13" Foreground="{StaticResource NeuMutedBrush}" TextAlignment="Center" Margin="0,6,0,0"/>
+    <TextBlock Text="Dil seçin" FontSize="13" Foreground="{StaticResource NeuMutedBrush}" TextAlignment="Center" Margin="0,2,0,0"/>
+    <Button x:Name="PersianButton" Content="فارسی · پیش‌فرض" Style="{StaticResource NeuPrimaryButtonStyle}" Margin="0,36,0,0" Click="LanguageButton_Click" Tag="fa"/>
+    <Button x:Name="EnglishButton" Content="English" Style="{StaticResource NeuButtonStyle}" Margin="0,12,0,0" Click="LanguageButton_Click" Tag="en"/>
+    <Button x:Name="AzerbaijaniButton" Content="Azərbaycanca" Style="{StaticResource NeuButtonStyle}" Margin="0,12,0,0" Click="LanguageButton_Click" Tag="az"/>
+  </StackPanel>
+</Window>

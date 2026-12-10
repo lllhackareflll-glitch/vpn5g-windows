@@ -239,3 +239,72 @@ func TestVerifyUpdateZip(t *testing.T) {
 		t.Errorf("missing zip was accepted")
 	}
 }
+
+func TestParseSSQueryStripped(t *testing.T) {
+	// ss://...@host:443?plugin=... must parse as port 443, not fail
+	// Atoi("443?plugin=...").
+	raw := "ss://" + base64.StdEncoding.EncodeToString([]byte("aes-256-gcm:secret")) +
+		"@5.6.7.8:8388?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dexample.com#SSTest"
+	e, err := parseLink(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Host != "5.6.7.8" || e.Port != 8388 || e.Method != "aes-256-gcm" || e.Password != "secret" {
+		t.Errorf("unexpected entry: %+v", e)
+	}
+}
+
+func TestParseSSPercentEncodedUserinfo(t *testing.T) {
+	// %3D%3D padding must be unescaped BEFORE the base64 decode, or
+	// the decode fails and the link is dropped as "ss missing
+	// method:password" (1.1.48 bug).
+	b64 := base64.StdEncoding.EncodeToString([]byte("aes-256-gcm:s")) // ends with "=="
+	if !strings.HasSuffix(b64, "==") {
+		t.Fatalf("test fixture has no padding: %q", b64)
+	}
+	escaped := strings.ReplaceAll(b64, "=", "%3D")
+	raw := "ss://" + escaped + "@5.6.7.8:8388#SSTest"
+	e, err := parseLink(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Method != "aes-256-gcm" || e.Password != "s" {
+		t.Errorf("unexpected entry: method=%q password=%q", e.Method, e.Password)
+	}
+}
+
+func TestParseLinkGRPCServiceName(t *testing.T) {
+	// serviceName= wins; path= is only the fallback.
+	raw := "vless://505997ba-cbdb-466e-a3ad-69c6a4553b38@1.2.3.4:443?security=tls&encryption=none&type=grpc&serviceName=my-service&path=/ignored#Test"
+	e, err := parseLink(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Network != "grpc" || e.ServiceName != "my-service" {
+		t.Errorf("grpc serviceName = %q, want %q", e.ServiceName, "my-service")
+	}
+	raw2 := "vless://505997ba-cbdb-466e-a3ad-69c6a4553b38@1.2.3.4:443?security=tls&encryption=none&type=grpc&path=/only-path#Test"
+	e2, err := parseLink(raw2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e2.ServiceName != "/only-path" {
+		t.Errorf("grpc serviceName fallback = %q, want %q", e2.ServiceName, "/only-path")
+	}
+}
+
+func TestParseLinkVMessGRPCServiceName(t *testing.T) {
+	payload, _ := json.Marshal(map[string]any{
+		"v": "2", "ps": "VMTest", "add": "9.9.9.9", "port": "443",
+		"id": "3786e67a-41eb-4b92-b31e-417e89493b93", "aid": "0",
+		"net": "grpc", "type": "none", "host": "example.com",
+		"path": "/p", "serviceName": "svc", "tls": "tls", "sni": "example.com",
+	})
+	e, err := parseLink("vmess://" + base64.StdEncoding.EncodeToString(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.ServiceName != "svc" {
+		t.Errorf("vmess grpc serviceName = %q, want %q", e.ServiceName, "svc")
+	}
+}

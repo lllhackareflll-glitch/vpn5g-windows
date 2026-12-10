@@ -181,12 +181,28 @@ func registerAPI(mux *http.ServeMux, store *serverStore, conn *connection, auth 
 		})
 	})
 
+	// GET /api/device — this install's device fingerprint (Android
+	// 1.1.44 parity): per-install random UUID, shown on the Account
+	// tab with a copy button so the owner can report it for
+	// single-device binding. Never cleared by sign-out.
+	mux.HandleFunc("/api/device", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeErr(w, http.StatusMethodNotAllowed, "GET only")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"device_id":   deviceStore.deviceID(),
+			"device_type": deviceTypeComputer,
+		})
+	})
+
 	mux.HandleFunc("/api/servers", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			writeErr(w, http.StatusMethodNotAllowed, "GET only")
 			return
 		}
 		count, updatedAt, refreshing := store.status()
+		rfFetched, rfPublished, rfErr, _ := store.refreshStatus()
 		allowed := map[string]bool{}
 		for _, e := range conn.allowedServers() {
 			allowed[e.ID] = true
@@ -209,6 +225,13 @@ func registerAPI(mux *http.ServeMux, store *serverStore, conn *connection, auth 
 			"updated_at":       updatedAt.Format(time.RFC3339),
 			"refreshing":       refreshing,
 			"refresh_interval": "5m",
+			// Last refresh outcome, so the UI can explain an empty
+			// list instead of silently showing zero servers.
+			"refresh": map[string]any{
+				"fetched":   rfFetched,
+				"published": rfPublished,
+				"error":     rfErr,
+			},
 			// Android-style country sections for the servers UI.
 			"groups":            store.countryGroups("sections"),
 			"groups_premium":    store.countryGroups("premium"),

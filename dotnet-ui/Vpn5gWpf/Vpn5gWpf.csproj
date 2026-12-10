@@ -6,9 +6,9 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>Vpn5gWpf</AssemblyName>
     <RootNamespace>Vpn5gWpf</RootNamespace>
-    <Version>1.1.48</Version>
-    <AssemblyVersion>1.1.48.0</AssemblyVersion>
-    <FileVersion>1.1.48.0</FileVersion>
+    <Version>1.1.49</Version>
+    <AssemblyVersion>1.1.49.0</AssemblyVersion>
+    <FileVersion>1.1.49.0</FileVersion>
     <ApplicationIcon>..\..\icon.ico</ApplicationIcon>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

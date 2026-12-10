@@ -5,9 +5,15 @@
         WindowStartupLocation="CenterScreen" FlowDirection="RightToLeft"
         Background="{StaticResource NeuBackgroundBrush}" Icon="icon.ico">
   <!--
-    VPN 5G WPF — native window mirroring the Android app (v1.1.41) screens:
+    VPN 5G WPF — native window mirroring the Android app (v1.1.44) screens:
     خانه (connect + live status/speed), سرورها (free + locked teaser list),
     ویژه (subscription + plans), حساب (profile/auth), تنظیمات (settings).
+    Android bottom navigation (Vpn5gMainActivity: floating bottom nav +
+    fade/slide transitions): the five destinations switch content panels
+    below; ROUTING (per-app bypass) is the one Android screen Windows
+    cannot offer — the system-proxy engine has no per-app path — so the
+    fifth destination here is تنظیمات, and ROUTING is a documented gap,
+    not a fake screen.
     All data comes from the local engine API; the window never opens a
     browser for its own UI (external buy/bot/ad links open in the system
     browser, like the web UI does).
@@ -19,6 +25,7 @@
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/>
       <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
 
     <!-- Header -->
@@ -26,16 +33,19 @@
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="*"/>
         <ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="Auto"/>
       </Grid.ColumnDefinitions>
       <StackPanel Orientation="Horizontal">
-        <TextBlock Text="TAHA VPN 5G" FontSize="22" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"/>
-        <TextBlock Text="4ref.ai" FontSize="13" Foreground="{StaticResource NeuMutedBrush}" VerticalAlignment="Bottom" Margin="8,0,0,3"/>
+        <TextBlock FontSize="22" FontWeight="Bold">
+          <Run Text="TAHA VPN " Foreground="{StaticResource NeuTextBrush}"/><Run Text="5G" Foreground="#E5484D"/>
+        </TextBlock>
       </StackPanel>
-      <TextBlock x:Name="VersionText" Grid.Column="1" Text="v1.1.48" FontSize="12" Foreground="{StaticResource NeuMutedBrush}" VerticalAlignment="Center"/>
+      <Button x:Name="BellButton" Grid.Column="1" Content="🔔" FontSize="16" Style="{StaticResource NeuGhostButtonStyle}" Click="BellButton_Click" ToolTip="اعلان‌ها"/>
+      <TextBlock x:Name="VersionText" Grid.Column="2" Text="v1.1.49" FontSize="12" Foreground="{StaticResource NeuMutedBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
     </Grid>
 
     <!-- Announcement bar -->
-    <Border x:Name="AnnouncementBar" Grid.Row="1" Style="{StaticResource NeuCardStyle}" Background="#F5E9C8"
+    <Border x:Name="AnnouncementBar" Grid.Row="1" Style="{StaticResource NeuCardStyle}" Background="#3A2F14"
             Margin="0,0,0,8" Visibility="Collapsed">
       <Grid>
         <Grid.ColumnDefinitions>
@@ -48,7 +58,7 @@
     </Border>
 
     <!-- Update banner -->
-    <Border x:Name="UpdateBanner" Grid.Row="2" Style="{StaticResource NeuCardStyle}" Background="#DCEFEA"
+    <Border x:Name="UpdateBanner" Grid.Row="2" Style="{StaticResource NeuCardStyle}" Background="#123B38"
             Margin="0,0,0,8" Visibility="Collapsed">
       <StackPanel>
         <StackPanel Orientation="Horizontal">
@@ -68,7 +78,7 @@
     </Border>
 
     <!-- Engine error bar (engine not answering) -->
-    <Border x:Name="EngineErrorBar" Grid.Row="2" Style="{StaticResource NeuCardStyle}" Background="#FBE3E3"
+    <Border x:Name="EngineErrorBar" Grid.Row="2" Style="{StaticResource NeuCardStyle}" Background="#3B1215"
             Margin="0,0,0,8" Visibility="Collapsed">
       <StackPanel Orientation="Horizontal">
         <TextBlock Text="برنامه پاسخ نمی‌دهد." FontSize="13" Foreground="{StaticResource DangerBrush}" VerticalAlignment="Center"/>
@@ -76,15 +86,15 @@
       </StackPanel>
     </Border>
 
-    <!-- Tabs -->
-    <TabControl x:Name="MainTabs" Grid.Row="3" Style="{StaticResource NeuTabControlStyle}"
-                ItemContainerStyle="{StaticResource NeuTabItemStyle}" SelectionChanged="MainTabs_SelectionChanged">
+    <!-- Content panels (bottom-nav destinations) -->
+    <Grid Grid.Row="3">
       <!-- ================= Home ================= -->
-      <TabItem Header="خانه">
+      <Grid x:Name="HomeContent">
+        <Grid.RenderTransform><TranslateTransform X="0"/></Grid.RenderTransform>
         <ScrollViewer VerticalScrollBarVisibility="Auto">
           <StackPanel x:Name="HomePanel" Margin="4,12,4,4">
             <Button x:Name="PowerButton" Style="{StaticResource PowerButtonStyle}" HorizontalAlignment="Center"
-                    Background="#CBD5E1" Click="PowerButton_Click">
+                    Background="#2C3138" Click="PowerButton_Click">
               <TextBlock Text="&#xE7E8;" FontFamily="Segoe MDL2 Assets" FontSize="52" Foreground="White"
                          HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Button>
@@ -120,12 +130,14 @@
                        TextAlignment="Center" Margin="0,10,0,0" Visibility="Collapsed"/>
           </StackPanel>
         </ScrollViewer>
-      </TabItem>
+      </Grid>
 
       <!-- ================= Servers ================= -->
-      <TabItem Header="سرورها">
+      <Grid x:Name="ServersContent" Visibility="Collapsed">
+        <Grid.RenderTransform><TranslateTransform X="0"/></Grid.RenderTransform>
         <Grid Margin="4,8,4,4">
           <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
@@ -161,14 +173,39 @@
               <TextBlock x:Name="GiftError" Foreground="{StaticResource DangerBrush}" FontSize="13" Margin="0,6,0,0" Visibility="Collapsed"/>
             </StackPanel>
           </Border>
-          <ListBox x:Name="ServersList" Grid.Row="5" Margin="0,8,0,0" Background="Transparent" BorderThickness="0"
+          <!-- Recommended: fastest free server, one tap to connect (Android). -->
+          <Border x:Name="RecommendedCard" Grid.Row="5" Style="{StaticResource NeuCardStyle}" Margin="0,8,0,0" Visibility="Collapsed">
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <StackPanel>
+                <TextBlock x:Name="RecommendedLabel" Text="سریع‌ترین سرور رایگان ⭐" FontSize="12" FontWeight="Bold" Foreground="{StaticResource NeuMutedBrush}"/>
+                <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                  <TextBlock x:Name="RecommendedFlag" FontSize="15" VerticalAlignment="Center"/>
+                  <TextBlock x:Name="RecommendedCountry" FontSize="14" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                  <TextBlock x:Name="RecommendedPing" FontSize="12" Foreground="{StaticResource NeuMutedBrush}" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                </StackPanel>
+              </StackPanel>
+              <Button x:Name="RecommendedConnectButton" Grid.Column="1" Content="اتصال" Style="{StaticResource NeuPrimaryButtonStyle}" VerticalAlignment="Center" Click="RecommendedConnectButton_Click"/>
+            </Grid>
+          </Border>
+          <ListBox x:Name="ServersList" Grid.Row="6" Margin="0,8,0,0" Background="Transparent" BorderThickness="0"
                    ItemContainerStyle="{StaticResource NeuServerRowStyle}" SelectionChanged="ServersList_SelectionChanged"
                    ScrollViewer.HorizontalScrollBarVisibility="Disabled">
             <ListBox.GroupStyle>
               <GroupStyle>
                 <GroupStyle.HeaderTemplate>
                   <DataTemplate>
-                    <TextBlock FontSize="14" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}" Margin="0,10,0,2"><Run Text="{Binding Name}"/><Run Text=" ("/><Run Text="{Binding ItemCount}"/><Run Text=")"/></TextBlock>
+                    <!-- Country group header: one tap connects to that
+                         country's fastest server (Android country rows). -->
+                    <Button Style="{StaticResource NeuGhostButtonStyle}" HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Left" Click="CountryGroup_Click" Margin="0,10,0,2">
+                      <StackPanel Orientation="Horizontal">
+                        <TextBlock FontSize="14" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"><Run Text="{Binding Name}"/><Run Text=" ("/><Run Text="{Binding ItemCount}"/><Run Text=")"/></TextBlock>
+                      </StackPanel>
+                    </Button>
                   </DataTemplate>
                 </GroupStyle.HeaderTemplate>
               </GroupStyle>
@@ -187,15 +224,15 @@
                   </StackPanel>
                   <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="{Binding Protocol}" FontSize="11" Foreground="{StaticResource NeuMutedBrush}" Margin="0,0,8,0" VerticalAlignment="Center"/>
-                    <TextBlock FontSize="11" Foreground="{StaticResource NeuMutedBrush}" Margin="0,0,8,0" VerticalAlignment="Center"><Run Text="{Binding PingMs}"/><Run Text="ms"/></TextBlock>
-                    <Border x:Name="Badge" CornerRadius="8" Padding="6,2" Background="#DCEFEA">
+                    <TextBlock Text="{Binding PingText}" FontSize="11" Foreground="{StaticResource NeuMutedBrush}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                    <Border x:Name="Badge" CornerRadius="8" Padding="6,2" Background="#123B38">
                       <TextBlock x:Name="BadgeText" FontSize="11" FontWeight="Bold" Foreground="{StaticResource AccentTealBrush}"/>
                     </Border>
                   </StackPanel>
                 </Grid>
                 <DataTemplate.Triggers>
                   <DataTrigger Binding="{Binding Allowed}" Value="False">
-                    <Setter TargetName="Badge" Property="Background" Value="#E5E7EB"/>
+                    <Setter TargetName="Badge" Property="Background" Value="#2C3138"/>
                     <Setter TargetName="BadgeText" Property="Text" Value="🔒 قفل"/>
                     <Setter TargetName="BadgeText" Property="Foreground" Value="{StaticResource NeuMutedBrush}"/>
                   </DataTrigger>
@@ -217,20 +254,28 @@
               </DataTemplate>
             </ListBox.ItemTemplate>
           </ListBox>
-          <Border x:Name="VipNote" Grid.Row="6" Style="{StaticResource NeuCardStyle}" Background="#F5E9C8" Margin="0,8,0,0" Visibility="Collapsed">
+          <!-- Empty state: never a silent zero — say WHY, offer retry. -->
+          <Border x:Name="EmptyState" Grid.Row="6" Style="{StaticResource NeuCardStyle}" Margin="0,8,0,0" Visibility="Collapsed">
+            <StackPanel HorizontalAlignment="Center">
+              <TextBlock x:Name="EmptyStateText" Text="سروری پیدا نشد." FontSize="14" Foreground="{StaticResource NeuTextBrush}" TextWrapping="Wrap" TextAlignment="Center"/>
+              <Button x:Name="EmptyRetryButton" Content="تلاش دوباره" Style="{StaticResource NeuPrimaryButtonStyle}" HorizontalAlignment="Center" Margin="0,12,0,0" Click="EmptyRetryButton_Click"/>
+            </StackPanel>
+          </Border>
+          <Border x:Name="VipNote" Grid.Row="7" Style="{StaticResource NeuCardStyle}" Background="#3A2F14" Margin="0,8,0,0" Visibility="Collapsed">
             <StackPanel Orientation="Horizontal">
               <TextBlock Text="این سرور VIP است. برای فعال‌سازی VIP به ربات تلگرام مراجعه کنید:" FontSize="12" Foreground="{StaticResource NeuTextBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
               <Button Content="t.me/VPN5G_IRBot" Style="{StaticResource LinkButtonStyle}" Click="OpenBotButton_Click"/>
             </StackPanel>
           </Border>
         </Grid>
-      </TabItem>
+      </Grid>
 
       <!-- ================= Premium ================= -->
-      <TabItem Header="ویژه">
+      <Grid x:Name="PremiumContent" Visibility="Collapsed">
+        <Grid.RenderTransform><TranslateTransform X="0"/></Grid.RenderTransform>
         <ScrollViewer VerticalScrollBarVisibility="Auto">
           <StackPanel Margin="4,12,4,4">
-            <TextBlock Text="ویژه ✨" FontSize="18" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"/>
+            <TextBlock x:Name="PremiumTitle" Text="ویژه ✨" FontSize="18" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"/>
             <TextBlock Text="اشتراک ویژه: همه‌ی سرورها، بدون قطع ۳۰ دقیقه‌ای، اتصال خودکار به سرور دیگر در صورت افت."
                        FontSize="12" Foreground="{StaticResource NeuMutedBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
             <TextBlock x:Name="SubStatusText" Text="در حال بررسی اشتراک…" FontSize="14" Foreground="{StaticResource NeuTextBrush}" Margin="0,12,0,0" TextWrapping="Wrap"/>
@@ -248,7 +293,7 @@
             </Border>
             <Border Style="{StaticResource NeuCardStyle}" Margin="0,12,0,0">
               <StackPanel>
-                <TextBlock Text="ثبت کد اشتراک خریداری‌شده" FontSize="14" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"/>
+                <TextBlock x:Name="RedeemTitle" Text="ثبت کد اشتراک خریداری‌شده" FontSize="14" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"/>
                 <TextBox x:Name="RedeemCodeInput" Style="{StaticResource NeuTextBoxStyle}" Margin="0,8,0,0" FlowDirection="LeftToRight"/>
                 <Button x:Name="RedeemButton" Content="فعال کردن اشتراک" Style="{StaticResource NeuGoldButtonStyle}" Margin="0,8,0,0" Click="RedeemButton_Click"/>
                 <TextBlock x:Name="RedeemMsg" Foreground="{StaticResource SuccessBrush}" FontSize="13" Margin="0,6,0,0" Visibility="Collapsed"/>
@@ -257,7 +302,7 @@
             </Border>
             <Border Style="{StaticResource NeuCardStyle}" Margin="0,12,0,0">
               <StackPanel>
-                <TextBlock Text="طرح‌های اشتراک" FontSize="14" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"/>
+                <TextBlock x:Name="PlansTitle" Text="طرح‌های اشتراک" FontSize="14" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"/>
                 <ItemsControl x:Name="PlansList" Margin="0,6,0,0">
                   <ItemsControl.ItemTemplate>
                     <DataTemplate>
@@ -289,7 +334,7 @@
             </Border>
             <Border Style="{StaticResource NeuCardStyle}" Margin="0,12,0,0">
               <StackPanel>
-                <TextBlock Text="خرید کد اشتراک" FontSize="14" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"/>
+                <TextBlock x:Name="BuyTitle" Text="خرید کد اشتراک" FontSize="14" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"/>
                 <TextBlock Text="با زدن روی هر طرح، به ربات تلگرام می‌روید؛ مبلغ پرداختی برای هر سفارش یکتاست تا تایید خودکار انجام شود."
                            FontSize="12" Foreground="{StaticResource NeuMutedBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
                 <Button Content="باز کردن ربات 🤖" Style="{StaticResource NeuPrimaryButtonStyle}" Margin="0,8,0,0" Click="OpenBotButton_Click"/>
@@ -297,20 +342,31 @@
             </Border>
           </StackPanel>
         </ScrollViewer>
-      </TabItem>
+      </Grid>
 
       <!-- ================= Account / Profile ================= -->
-      <TabItem Header="حساب">
+      <Grid x:Name="AccountContent" Visibility="Collapsed">
+        <Grid.RenderTransform><TranslateTransform X="0"/></Grid.RenderTransform>
         <ScrollViewer VerticalScrollBarVisibility="Auto">
           <StackPanel Margin="4,12,4,4">
             <StackPanel x:Name="AuthSignedInPanel" Visibility="Collapsed">
               <TextBlock Text="وارد شده‌اید به‌عنوان" FontSize="13" Foreground="{StaticResource NeuMutedBrush}"/>
               <TextBlock x:Name="AuthEmailText" FontSize="16" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}" Margin="0,4,0,0"/>
               <TextBlock x:Name="AuthSubText" FontSize="13" Foreground="{StaticResource NeuTextBrush}" Margin="0,8,0,0" TextWrapping="Wrap"/>
+              <Border Style="{StaticResource NeuCardStyle}" Margin="0,12,0,0">
+                <StackPanel>
+                  <TextBlock x:Name="DeviceIdLabel" Text="شناسه دستگاه" FontSize="14" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"/>
+                  <TextBlock x:Name="DeviceIdText" FontSize="13" Foreground="{StaticResource NeuTextBrush}" Margin="0,6,0,0" TextWrapping="Wrap"/>
+                  <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                    <Button x:Name="DeviceCopyButton" Content="کپی" Style="{StaticResource NeuGhostButtonStyle}" Click="DeviceCopyButton_Click"/>
+                    <TextBlock x:Name="DeviceCopiedText" Text="کپی شد ✅" FontSize="12" Foreground="{StaticResource SuccessBrush}" VerticalAlignment="Center" Margin="8,0,0,0" Visibility="Collapsed"/>
+                  </StackPanel>
+                </StackPanel>
+              </Border>
               <Button x:Name="LogoutButton" Content="خروج از حساب" Style="{StaticResource NeuGhostButtonStyle}" HorizontalAlignment="Left" Margin="0,10,0,0" Click="LogoutButton_Click"/>
             </StackPanel>
             <StackPanel x:Name="AuthFormPanel">
-              <TextBlock Text="ورود / ثبت‌نام" FontSize="18" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"/>
+              <TextBlock x:Name="AuthTitle" Text="ورود / ثبت‌نام" FontSize="18" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"/>
               <TextBlock Text="با ایمیل و رمز عبور وارد شوید یا ثبت‌نام کنید. هر اینترنت فقط یک حساب."
                          FontSize="12" Foreground="{StaticResource NeuMutedBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
               <TextBox x:Name="AuthEmailInput" Style="{StaticResource NeuTextBoxStyle}" Margin="0,10,0,0" FlowDirection="LeftToRight"/>
@@ -325,7 +381,7 @@
             </StackPanel>
             <Border Style="{StaticResource NeuCardStyle}" Margin="0,14,0,0">
               <StackPanel>
-                <TextBlock Text="مصرف این جلسه" FontSize="14" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"/>
+                <TextBlock x:Name="SessionTitle" Text="مصرف این جلسه" FontSize="14" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"/>
                 <Grid Margin="0,8,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                   <TextBlock Text="دانلود" FontSize="13" Foreground="{StaticResource NeuMutedBrush}"/><TextBlock x:Name="SessionDownText" Grid.Column="1" Text="—" FontSize="13" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"/></Grid>
                 <Grid Margin="0,6,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -334,7 +390,7 @@
             </Border>
             <Border Style="{StaticResource NeuCardStyle}" Margin="0,12,0,0">
               <StackPanel>
-                <TextBlock Text="پیوندها" FontSize="14" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"/>
+                <TextBlock x:Name="LinksTitle" Text="پیوندها" FontSize="14" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"/>
                 <ItemsControl x:Name="ProfileLinksList" Margin="0,6,0,0">
                   <ItemsControl.ItemTemplate>
                     <DataTemplate>
@@ -347,17 +403,18 @@
             </Border>
           </StackPanel>
         </ScrollViewer>
-      </TabItem>
+      </Grid>
 
       <!-- ================= Settings ================= -->
-      <TabItem Header="تنظیمات">
+      <Grid x:Name="SettingsContent" Visibility="Collapsed">
+        <Grid.RenderTransform><TranslateTransform X="0"/></Grid.RenderTransform>
         <ScrollViewer VerticalScrollBarVisibility="Auto">
           <StackPanel Margin="4,12,4,4">
             <Border Style="{StaticResource NeuCardStyle}">
               <Grid>
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                 <StackPanel>
-                  <TextBlock Text="اجرا با شروع ویندوز" FontSize="14" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"/>
+                  <TextBlock x:Name="AutoStartTitle" Text="اجرا با شروع ویندوز" FontSize="14" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"/>
                   <TextBlock Text="برنامه با روشن شدن ویندوز خودکار باز می‌شود." FontSize="12" Foreground="{StaticResource NeuMutedBrush}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                 </StackPanel>
                 <ToggleButton x:Name="AutoStartToggle" Grid.Column="1" Style="{StaticResource NeuToggleStyle}" VerticalAlignment="Center" Click="AutoStartToggle_Click"/>
@@ -365,14 +422,14 @@
             </Border>
             <Border Style="{StaticResource NeuCardStyle}" Margin="0,12,0,0">
               <StackPanel>
-                <TextBlock Text="بروزرسانی" FontSize="14" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"/>
+                <TextBlock x:Name="UpdateTitle" Text="بروزرسانی" FontSize="14" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"/>
                 <TextBlock x:Name="UpdateSettingsText" Text="—" FontSize="12" Foreground="{StaticResource NeuMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                 <Button x:Name="CheckUpdateButton" Content="بررسی بروزرسانی" Style="{StaticResource NeuButtonStyle}" HorizontalAlignment="Left" Margin="0,8,0,0" Click="CheckUpdateButton_Click"/>
               </StackPanel>
             </Border>
             <Border Style="{StaticResource NeuCardStyle}" Margin="0,12,0,0">
               <StackPanel>
-                <TextBlock Text="درباره" FontSize="14" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"/>
+                <TextBlock x:Name="AboutTitle" Text="درباره" FontSize="14" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"/>
                 <TextBlock x:Name="AboutText" FontSize="12" Foreground="{StaticResource NeuMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                 <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
                   <Button Content="وب‌سایت" Style="{StaticResource LinkButtonStyle}" Tag="https://vpn5g.surge.sh" Click="OpenUrlButton_Click"/>
@@ -384,11 +441,29 @@
             </Border>
           </StackPanel>
         </ScrollViewer>
-      </TabItem>
-    </TabControl>
+      </Grid>
+    </Grid>
+
+    <!-- Floating bottom nav (Android Vpn5gFloatingNavBar) -->
+    <Border x:Name="BottomNav" Grid.Row="4" Style="{StaticResource NeuCardStyle}" Margin="0,8,0,0" Padding="4">
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <Button x:Name="HomeNavButton" Grid.Column="0" Content="🏠 خانه" Tag="home" Style="{StaticResource NeuPrimaryButtonStyle}" Click="NavButton_Click"/>
+        <Button x:Name="ServersNavButton" Grid.Column="1" Content="🌐 سرورها" Tag="servers" Style="{StaticResource NeuGhostButtonStyle}" Click="NavButton_Click"/>
+        <Button x:Name="PremiumNavButton" Grid.Column="2" Content="✨ ویژه" Tag="premium" Style="{StaticResource NeuGhostButtonStyle}" Click="NavButton_Click"/>
+        <Button x:Name="AccountNavButton" Grid.Column="3" Content="👤 حساب" Tag="account" Style="{StaticResource NeuGhostButtonStyle}" Click="NavButton_Click"/>
+        <Button x:Name="SettingsNavButton" Grid.Column="4" Content="⚙️ تنظیمات" Tag="settings" Style="{StaticResource NeuGhostButtonStyle}" Click="NavButton_Click"/>
+      </Grid>
+    </Border>
 
     <!-- Status bar -->
-    <Border Grid.Row="4" BorderThickness="0,1,0,0" BorderBrush="#CBD5E1" Padding="0,6,0,0" Margin="0,8,0,0">
+    <Border Grid.Row="5" BorderThickness="0,1,0,0" BorderBrush="#2C3138" Padding="0,6,0,0" Margin="0,8,0,0">
       <Grid>
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="Auto"/>

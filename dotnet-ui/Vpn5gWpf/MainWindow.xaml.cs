@@ -62,15 +62,40 @@ public partial class MainWindow : Window
     private System.Windows.Forms.NotifyIcon? _tray;
     private string _currentSession = "";
 
+    // Bottom-nav state (Android floating nav): the visible destination.
+    private string _currentTab = "home";
+    private string _searchPlaceholder = "";
+    private string? _recommendedServerId;
+    private StreamWriter? _engineLogWriter;
+    private readonly object _engineLogLock = new();
+
+    /// <summary>
+    /// The real app version, from the assembly (csproj Version 1.1.49)
+    /// — never a hardcoded string. The 1.1.47 literals here used to tell
+    /// Aref he had 1.1.47 and "the newest version", so the updater never
+    /// prompted him.
+    /// </summary>
+    private static string AppVersion
+    {
+        get
+        {
+            var v = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
+            return v is null ? "1.1.49" : $"{v.Major}.{v.Minor}.{v.Build}";
+        }
+    }
+
     public MainWindow()
     {
         InitializeComponent();
         _autoStart = ReadAutoStart();
 
         AutoStartToggle.IsChecked = _autoStart;
-        AboutText.Text = "نسخه 1.1.47 — برنامه‌ی بومی ویندوز (WPF). بدون مرورگر و بدون نصب چیزی اضافه.";
-        UpdateSettingsText.Text = "نسخه‌ی فعلی 1.1.47 است. هر ۶۰ ثانیه خودکار بررسی می‌شود.";
-        SearchBox.Text = "جستجوی سرور یا کشور…";
+        VersionText.Text = "v" + AppVersion;
+        AboutText.Text = AppStrings.Get("about_text", AppVersion);
+        UpdateSettingsText.Text = AppStrings.Get("update_settings", AppVersion);
+        _searchPlaceholder = AppStrings.Get("search_placeholder");
+        SearchBox.Text = _searchPlaceholder;
+        ApplyLanguage();
 
         // Server list: grouped (free / locked) and sorted by ping, ascending.
         var view = CollectionViewSource.GetDefaultView(_servers);
@@ -95,6 +120,8 @@ public partial class MainWindow : Window
         {
             SetupTray();
             AnimateEntrance();
+            ShowLanguagePickerIfNeeded();
+            ApplyLanguage();
             await LoadServerCacheAsync();
             await StartEngineAsync();
             _pollTimer.Start();
@@ -318,11 +345,30 @@ public partial class MainWindow : Window
                 WorkingDirectory = ExeDir(),
                 UseShellExecute = false,
                 CreateNoWindow = true,
+                // 1.1.49: the engine's stdout/stderr used to be discarded
+                // entirely (no redirect), so its log lines — including
+                // every refresh result — were lost. Capture them to
+                // %LOCALAPPDATA%\TAHA VPN 5G\engine.log.
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
             };
             start.Environment["VPN5G_NO_BROWSER"] = "1";
             start.Environment["VPN5G_NO_TRAY"] = "1";
             _engineProcess = Process.Start(start);
             _engineOwned = true;
+            OpenEngineLog();
+            WriteEngineLog($"engine started (pid {_engineProcess?.Id})");
+            if (_engineProcess is not null)
+            {
+                _engineProcess.OutputDataReceived += (_, e) => { if (e.Data is not null) WriteEngineLog(e.Data); };
+                _engineProcess.ErrorDataReceived += (_, e) => { if (e.Data is not null) WriteEngineLog("ERR " + e.Data); };
+                try
+                {
+                    _engineProcess.BeginOutputReadLine();
+                    _engineProcess.BeginErrorReadLine();
+                }
+                catch { /* Engine already gone — the poll loop reports it. */ }
+            }
             // If the engine we started quits cleanly (POST /api/quit
             // exits 0), the UI has no engine anymore — quit the whole
             // app. A crash (non-zero) leaves the window open so the
@@ -335,8 +381,12 @@ public partial class MainWindow : Window
                 engine.EnableRaisingEvents = true;
                 engine.Exited += (s, _) =>
                 {
-                    if (s is Process p && p.ExitCode == 0 && _engineOwned && _engineReady && !_quitting)
-                        Dispatcher.Invoke(() => System.Windows.Application.Current?.Shutdown());
+                    if (s is Process p)
+                    {
+                        WriteEngineLog($"engine exited (code {p.ExitCode})");
+                        if (p.ExitCode == 0 && _engineOwned && _engineReady && !_quitting)
+                            Dispatcher.Invoke(() => System.Windows.Application.Current?.Shutdown());
+                    }
                 };
             }
         }
@@ -382,6 +432,162 @@ public partial class MainWindow : Window
         {
             StatusBarText.Text = text;
         });
+    }
+
+    // ------------------------------------------------------------ engine log
+    /// <summary>
+    /// Engine log file: %LOCALAPPDATA%\TAHA VPN 5G\engine.log — the
+    /// engine's stdout/stderr, appended. Readable while the app runs
+    /// (FileShare.Read) so a support log can be copied live.
+    /// </summary>
+    private void OpenEngineLog()
+    {
+        try
+        {
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), LocalAppFolder);
+            Directory.CreateDirectory(dir);
+            var path = Path.Combine(dir, "engine.log");
+            _engineLogWriter = new StreamWriter(new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read)) { AutoFlush = true };
+        }
+        catch { /* Logging is best-effort; the app works without it. */ }
+    }
+
+    private void WriteEngineLog(string line)
+    {
+        lock (_engineLogLock)
+        {
+            try { _engineLogWriter?.WriteLine($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {line}"); } catch { }
+        }
+    }
+
+    // ------------------------------------------------------------ language
+    /// <summary>
+    /// First-launch language picker (Android 1.1.41 parity): shows once,
+    /// before anything else. A saved choice is applied silently.
+    /// </summary>
+    private void ShowLanguagePickerIfNeeded()
+    {
+        if (AppStrings.LoadSaved() is string saved)
+        {
+            AppStrings.SetLanguage(saved);
+            return;
+        }
+        var picker = new LanguagePickerWindow { Owner = this };
+        if (picker.ShowDialog() == true && picker.SelectedLanguage is string code)
+        {
+            AppStrings.SetLanguage(code);
+            AppStrings.Save(code);
+        }
+        else
+        {
+            AppStrings.SetLanguage(AppStrings.DefaultLanguage);
+            AppStrings.Save(AppStrings.DefaultLanguage);
+        }
+    }
+
+    /// <summary>
+    /// Applies the current language to the main chrome (nav, tabs,
+    /// titles, buttons, status lines). Secondary descriptions stay
+    /// Persian for now. Called on the UI thread.
+    /// </summary>
+    private void ApplyLanguage()
+    {
+        HomeNavButton.Content = "🏠 " + AppStrings.Get("nav_home");
+        ServersNavButton.Content = "🌐 " + AppStrings.Get("nav_servers");
+        PremiumNavButton.Content = "✨ " + AppStrings.Get("nav_premium");
+        AccountNavButton.Content = "👤 " + AppStrings.Get("nav_account");
+        SettingsNavButton.Content = "⚙️ " + AppStrings.Get("nav_settings");
+        FreeTabButton.Content = AppStrings.Get("tab_free");
+        SpecialTabButton.Content = AppStrings.Get("tab_special");
+        SanctionedTabButton.Content = AppStrings.Get("tab_sanctioned");
+        RefreshServersButton.Content = AppStrings.Get("refresh_list");
+        GiftOpenButton.Content = AppStrings.Get("gift_open");
+        GiftRedeemButton.Content = AppStrings.Get("gift_redeem");
+        RedeemButton.Content = AppStrings.Get("redeem_button");
+        LoginButton.Content = AppStrings.Get("login");
+        SignupButton.Content = AppStrings.Get("signup");
+        ForgotButton.Content = AppStrings.Get("forgot");
+        LogoutButton.Content = AppStrings.Get("logout");
+        CheckUpdateButton.Content = AppStrings.Get("check_update");
+        OpenFolderButton.Content = AppStrings.Get("open_folder");
+        EmptyRetryButton.Content = AppStrings.Get("retry");
+        DeviceCopyButton.Content = AppStrings.Get("copy");
+        RecommendedConnectButton.Content = AppStrings.Get("connect");
+        RecommendedLabel.Text = AppStrings.Get("recommended_label");
+        PremiumTitle.Text = AppStrings.Get("premium_title");
+        RedeemTitle.Text = AppStrings.Get("redeem_title");
+        PlansTitle.Text = AppStrings.Get("plans_title");
+        BuyTitle.Text = AppStrings.Get("buy_title");
+        AuthTitle.Text = AppStrings.Get("auth_title");
+        SessionTitle.Text = AppStrings.Get("session_title");
+        LinksTitle.Text = AppStrings.Get("links_title");
+        AutoStartTitle.Text = AppStrings.Get("autostart_title");
+        UpdateTitle.Text = AppStrings.Get("update_title");
+        AboutTitle.Text = AppStrings.Get("about_title");
+        DeviceIdLabel.Text = AppStrings.Get("device_label");
+        AboutText.Text = AppStrings.Get("about_text", AppVersion);
+        UpdateSettingsText.Text = AppStrings.Get("update_settings", AppVersion);
+        _searchPlaceholder = AppStrings.Get("search_placeholder");
+        if (string.IsNullOrWhiteSpace(SearchBox.Text) || SearchBox.Text == AppStrings.Get("search_placeholder"))
+            SearchBox.Text = _searchPlaceholder;
+        if (_status is not null)
+            RenderStatus(_status);
+    }
+
+    // ------------------------------------------------------------ bottom nav
+    /// <summary>
+    /// Android floating bottom nav: five destinations switch content
+    /// panels with a fade + slide (Android: fadeIn 300ms +
+    /// slideInHorizontally 1/3, fadeOut 200ms). Per-tab refreshes match
+    /// the old TabControl behaviour.
+    /// </summary>
+    private void NavButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button b && b.Tag is string tab)
+            SwitchTab(tab);
+    }
+
+    private void SwitchTab(string tab)
+    {
+        _currentTab = tab;
+        HomeContent.Visibility = tab == "home" ? Visibility.Visible : Visibility.Collapsed;
+        ServersContent.Visibility = tab == "servers" ? Visibility.Visible : Visibility.Collapsed;
+        PremiumContent.Visibility = tab == "premium" ? Visibility.Visible : Visibility.Collapsed;
+        AccountContent.Visibility = tab == "account" ? Visibility.Visible : Visibility.Collapsed;
+        SettingsContent.Visibility = tab == "settings" ? Visibility.Visible : Visibility.Collapsed;
+        HomeNavButton.Style = tab == "home" ? (Style)FindResource("NeuPrimaryButtonStyle") : (Style)FindResource("NeuGhostButtonStyle");
+        ServersNavButton.Style = tab == "servers" ? (Style)FindResource("NeuPrimaryButtonStyle") : (Style)FindResource("NeuGhostButtonStyle");
+        PremiumNavButton.Style = tab == "premium" ? (Style)FindResource("NeuPrimaryButtonStyle") : (Style)FindResource("NeuGhostButtonStyle");
+        AccountNavButton.Style = tab == "account" ? (Style)FindResource("NeuPrimaryButtonStyle") : (Style)FindResource("NeuGhostButtonStyle");
+        SettingsNavButton.Style = tab == "settings" ? (Style)FindResource("NeuPrimaryButtonStyle") : (Style)FindResource("NeuGhostButtonStyle");
+        FrameworkElement shown = tab switch
+        {
+            "servers" => ServersContent,
+            "premium" => PremiumContent,
+            "account" => AccountContent,
+            "settings" => SettingsContent,
+            _ => HomeContent,
+        };
+        AnimateTabSwitch(shown);
+        if (tab == "premium" || tab == "account") _ = RefreshAccountTabAsync();
+        if (tab == "servers") _ = RefreshServersAsync();
+        if (tab == "home") _ = LoadAnnouncementAsync();
+    }
+
+    private void AnimateTabSwitch(FrameworkElement el)
+    {
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        el.Opacity = 0;
+        if (el.RenderTransform is TranslateTransform tt) tt.X = 24;
+        el.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(300))
+        {
+            EasingFunction = ease,
+        });
+        if (el.RenderTransform is TranslateTransform t2)
+            t2.BeginAnimation(TranslateTransform.XProperty, new System.Windows.Media.Animation.DoubleAnimation(24, 0, TimeSpan.FromMilliseconds(300))
+            {
+                EasingFunction = ease,
+            });
     }
 
     // --------------------------------------------------------------- polling
@@ -434,14 +640,14 @@ public partial class MainWindow : Window
     {
         if (s.Connected)
         {
-            StatusText.Text = "متصل";
+            StatusText.Text = AppStrings.Get("status_connected");
             PowerButton.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x1E, 0xA0, 0x8E));
             StatusDot.Fill = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x1E, 0xA0, 0x8E));
             var name = string.IsNullOrWhiteSpace(s.ServerName) ? "" : s.ServerName;
             var country = string.IsNullOrWhiteSpace(s.Country) ? "" : " — " + s.Country;
             ServerLine.Text = string.IsNullOrWhiteSpace(name)
-                ? $"متصل به سرور {s.ServerId}"
-                : $"متصل: {name}{country}";
+                ? $"{AppStrings.Get("status_connected")} — {s.ServerId}"
+                : $"{AppStrings.Get("status_connected")}: {name}{country}";
             SpeedsPanel.Visibility = s.SpeedsAvailable ? Visibility.Visible : Visibility.Collapsed;
             SpeedDown.Text = FormatSpeed(s.DownBps);
             SpeedUp.Text = FormatSpeed(s.UpBps);
@@ -450,7 +656,7 @@ public partial class MainWindow : Window
             if (s.RemainingSeconds is not null)
                 CountdownTime.Text = TimeSpan.FromSeconds(s.RemainingSeconds.Value).ToString(@"mm\:ss");
             UnlimitedNote.Visibility = s.Unlimited ? Visibility.Visible : Visibility.Collapsed;
-            StatusBarText.Text = "متصل" + (string.IsNullOrWhiteSpace(name) ? "" : " — " + name);
+            StatusBarText.Text = AppStrings.Get("status_connected") + (string.IsNullOrWhiteSpace(name) ? "" : " — " + name);
         }
         else
         {
@@ -458,21 +664,21 @@ public partial class MainWindow : Window
             // "reconnecting" instead of "disconnected" — the tunnel is
             // coming back on its own, not dead.
             var reconnecting = s.Reconnecting;
-            StatusText.Text = reconnecting ? "در حال اتصال مجدد…" : "قطع است";
-            PowerButton.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0xCB, 0xD5, 0xE1));
+            StatusText.Text = reconnecting ? AppStrings.Get("status_reconnecting") : AppStrings.Get("status_disconnected");
+            PowerButton.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x2C, 0x31, 0x38));
             StatusDot.Fill = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x94, 0xA3, 0xB8));
             ServerLine.Text = reconnecting
-                ? "اتصال قطع شد؛ در حال اتصال به سرور دیگر…"
+                ? AppStrings.Get("reconnecting_detail")
                 : (_selectedServerId is not null
-                    ? "سرور انتخاب شده — برای اتصال دکمه را بزنید"
-                    : "سروری انتخاب نشده — از تب سرورها یکی را انتخاب کنید");
+                    ? AppStrings.Get("server_selected")
+                    : AppStrings.Get("no_server_selected"));
             SpeedsPanel.Visibility = Visibility.Collapsed;
             CountdownPanel.Visibility = Visibility.Collapsed;
             UnlimitedNote.Visibility = Visibility.Collapsed;
             StatusBarSpeeds.Text = "";
             StatusBarText.Text = reconnecting
-                ? "در حال اتصال مجدد…"
-                : "قطع است — از تب سرورها یک سرور را انتخاب کنید";
+                ? AppStrings.Get("status_reconnecting")
+                : AppStrings.Get("statusbar_disconnected");
         }
     }
 
@@ -512,6 +718,8 @@ public partial class MainWindow : Window
                 ServersCountText.Text = res.Refreshing
                     ? $"{_servers.Count} سرور — در حال بروزرسانی…"
                     : $"{_servers.Count} سرور — آخرین بروزرسانی {FormatUpdatedAt(res.UpdatedAt)}";
+                UpdateRecommendedCard();
+                UpdateEmptyState(res);
                 _ = SaveServerCacheAsync();
             });
         }
@@ -728,6 +936,65 @@ public partial class MainWindow : Window
     }
 
     // ----------------------------------------------------------------- servers UI
+    /// <summary>
+    /// Recommended card (Android server screen): the fastest FREE server,
+    /// one tap to connect. Prefers a measured ping; falls back to the
+    /// fastest free entry even if unmeasured (1.1.49 shows unmeasured
+    /// servers instead of hiding them).
+    /// </summary>
+    private void UpdateRecommendedCard()
+    {
+        ServerDto? best = null;
+        foreach (var s in _servers)
+        {
+            if (!s.Free || !s.Allowed) continue;
+            if (best is null) { best = s; continue; }
+            if (s.PingMs > 0 && (best.PingMs <= 0 || s.PingMs < best.PingMs)) best = s;
+        }
+        if (best is null)
+        {
+            RecommendedCard.Visibility = Visibility.Collapsed;
+            _recommendedServerId = null;
+            return;
+        }
+        _recommendedServerId = best.Id;
+        RecommendedFlag.Text = best.Flag;
+        RecommendedCountry.Text = best.CountryFa;
+        RecommendedPing.Text = best.PingMs > 0 ? $"{best.PingMs}ms" : "—";
+        RecommendedCard.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>
+    /// Empty state: never a silent zero. When the engine returns an
+    /// empty list, say WHY (fetch failed vs ping found none vs still
+    /// loading) and offer a retry button.
+    /// </summary>
+    private void UpdateEmptyState(ServersDto res)
+    {
+        if (_servers.Count > 0)
+        {
+            EmptyState.Visibility = Visibility.Collapsed;
+            return;
+        }
+        EmptyStateText.Text = res.Refresh?.Error switch
+        {
+            "fetch_failed" => AppStrings.Get("empty_fetch_failed"),
+            _ => res.Refreshing ? AppStrings.Get("empty_loading") : AppStrings.Get("empty_none"),
+        };
+        EmptyState.Visibility = Visibility.Visible;
+    }
+
+    private async void EmptyRetryButton_Click(object sender, RoutedEventArgs e)
+    {
+        await RefreshServersNowAsync();
+    }
+
+    private async Task RefreshServersNowAsync()
+    {
+        var _ = await _api.RefreshServersAsync();
+        await RefreshServersAsync();
+    }
+
     private void ServersList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (ServersList.SelectedItem is not ServerDto s) return;
@@ -745,11 +1012,47 @@ public partial class MainWindow : Window
             // back to the previous working server on failure.
             _ = TryConnectAsync(s.Id);
         }
+        else
+        {
+            // One-tap connect (Android): a row tap connects immediately
+            // instead of only selecting; Home shows the connect state.
+            _ = TryConnectAsync(s.Id);
+            SwitchTab("home");
+        }
+    }
+
+    /// <summary>
+    /// Country group header: one tap connects to that country's fastest
+    /// server (Android country rows). The header's DataContext is the
+    /// CollectionViewGroup.
+    /// </summary>
+    private async void CountryGroup_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button b || b.DataContext is not CollectionViewGroup group) return;
+        ServerDto? best = null;
+        foreach (var item in group.Items)
+        {
+            if (item is not ServerDto s || !s.Allowed) continue;
+            if (best is null || (s.PingMs > 0 && (best.PingMs <= 0 || s.PingMs < best.PingMs))) best = s;
+        }
+        if (best is null) return;
+        _selectedServerId = best.Id;
+        await TryConnectAsync(best.Id);
+        SwitchTab("home");
+    }
+
+    /// <summary>Recommended card: one tap connects to the fastest free server.</summary>
+    private async void RecommendedConnectButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_recommendedServerId is null) return;
+        _selectedServerId = _recommendedServerId;
+        await TryConnectAsync(_recommendedServerId);
+        SwitchTab("home");
     }
 
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
     {
-        if (SearchBox.Text == "جستجوی سرور یا کشور…") return;
+        if (SearchBox.Text == _searchPlaceholder) return;
         _search = SearchBox.Text;
         CollectionViewSource.GetDefaultView(_servers).Refresh();
     }
@@ -758,8 +1061,7 @@ public partial class MainWindow : Window
     {
         // Manual fast refresh (Android): the engine re-fetches + re-pings
         // in the background (<=5 s) while the cached list stays visible.
-        _ = await _api.RefreshServersAsync().ConfigureAwait(false);
-        await RefreshServersAsync();
+        await RefreshServersNowAsync();
         await Task.Delay(TimeSpan.FromSeconds(6));
         await RefreshServersAsync();
     }
@@ -868,12 +1170,17 @@ public partial class MainWindow : Window
     {
         var sub = await _api.GetSubscriptionAsync().ConfigureAwait(false);
         if (sub is null) return;
+        // Device ID (Android 1.1.44 profile): per-install UUID, shown on
+        // the Account tab with a copy button; sent with login/sub/redeem.
+        var device = sub.SignedIn ? await _api.GetDeviceIdAsync().ConfigureAwait(false) : null;
         Dispatcher.Invoke(() =>
         {
             var signedIn = sub.SignedIn;
             AuthSignedInPanel.Visibility = signedIn ? Visibility.Visible : Visibility.Collapsed;
             AuthFormPanel.Visibility = signedIn ? Visibility.Collapsed : Visibility.Visible;
             if (signedIn) AuthEmailText.Text = sub.Email ?? "";
+            if (signedIn) DeviceIdText.Text = device?.DeviceId ?? "—";
+            DeviceCopiedText.Visibility = Visibility.Collapsed;
             AuthSubText.Text = sub.Subscriber
                 ? $"اشتراک ویژه تا {sub.RemainingDays} روز دیگر فعال است."
                 : sub.Gift ? "اشتراک هدیه فعال است." : "اشتراک فعالی ندارید.";
@@ -1039,8 +1346,8 @@ public partial class MainWindow : Window
         Dispatcher.Invoke(() =>
         {
             UpdateSettingsText.Text = snap.UpdateAvailable
-                ? $"نسخه‌ی جدید {snap.LatestVersion} موجود است."
-                : "نسخه‌ی فعلی 1.1.47 است؛ جدیدترین نسخه را دارید.";
+                ? AppStrings.Get("update_new", snap.LatestVersion ?? "")
+                : AppStrings.Get("update_latest", AppVersion);
             if (snap.UpdateAvailable)
             {
                 UpdateBanner.Visibility = Visibility.Visible;
@@ -1171,7 +1478,7 @@ public partial class MainWindow : Window
         await UpdateBannerTickAsync(force: true);
         UpdateSettingsText.Text = UpdateBanner.Visibility == Visibility.Visible
             ? UpdateSettingsText.Text
-            : "نسخه‌ی فعلی 1.1.47 است؛ جدیدترین نسخه را دارید.";
+            : AppStrings.Get("update_latest", AppVersion);
     }
 
     private void OpenFolderButton_Click(object sender, RoutedEventArgs e)
@@ -1201,14 +1508,35 @@ public partial class MainWindow : Window
         _ = StartEngineAsync();
     }
 
-    private void MainTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    /// <summary>
+    /// Bell (Android announcements affordance): show the latest
+    /// announcement, or say there is none.
+    /// </summary>
+    private async void BellButton_Click(object sender, RoutedEventArgs e)
     {
-        if (MainTabs.SelectedItem is not TabItem tab) return;
-        var header = tab.Header?.ToString();
-        if (header == "ویژه") _ = RefreshAccountTabAsync();
-        if (header == "حساب") _ = RefreshAccountTabAsync();
-        if (header == "سرورها") _ = RefreshServersAsync();
-        if (header == "خانه") _ = LoadAnnouncementAsync();
+        var ann = await _api.GetAnnouncementAsync().ConfigureAwait(false);
+        Dispatcher.Invoke(() =>
+        {
+            if (ann is null || string.IsNullOrWhiteSpace(ann.Text))
+            {
+                StatusBarText.Text = AppStrings.Get("no_announcement");
+                return;
+            }
+            AnnouncementText.Text = ann.Text;
+            AnnouncementText.Tag = ann.LinkUrl;
+            AnnouncementBar.Visibility = Visibility.Visible;
+        });
+    }
+
+    /// <summary>
+    /// Device ID copy button (Android profile): copies this install's
+    /// device UUID to the clipboard.
+    /// </summary>
+    private void DeviceCopyButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(DeviceIdText.Text)) return;
+        System.Windows.Clipboard.SetText(DeviceIdText.Text);
+        DeviceCopiedText.Visibility = Visibility.Visible;
     }
 
     // ------------------------------------------------------------------ tray
@@ -1253,7 +1581,7 @@ public partial class MainWindow : Window
         // Staggered fade + rise (400 ms, 100 ms apart), matching the
         // Android motion spec (tween 400 ms + 100 ms delay per element).
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        var children = new FrameworkElement[] { MainTabs, VersionText };
+        var children = new FrameworkElement[] { BottomNav, VersionText };
         var index = 0;
         foreach (var el in children)
         {

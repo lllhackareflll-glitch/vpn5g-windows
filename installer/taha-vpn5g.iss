@@ -41,7 +41,7 @@
 ;
 ; This file must stay UTF-8 with BOM so the Persian text survives.
 
-#define AppVersion "1.1.48"
+#define AppVersion "1.1.49"
 #define AppName "TAHA VPN 5G"
 #define ExtensionID "piknplkcmlhcmpngpjobbcflldoeailb"
 

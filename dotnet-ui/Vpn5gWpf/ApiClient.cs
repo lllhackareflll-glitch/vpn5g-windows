@@ -110,8 +110,12 @@ public sealed class ServerDto : INotifyPropertyChanged
     public long PingMs
     {
         get => _pingMs;
-        set { if (_pingMs != value) { _pingMs = value; OnPropertyChanged(); } }
+        set { if (_pingMs != value) { _pingMs = value; OnPropertyChanged(); OnPropertyChanged(nameof(PingText)); } }
     }
+
+    /// <summary>Ping display: "123ms" when measured, "—" while
+    /// unmeasured (1.1.49: unmeasured servers are shown, not hidden).</summary>
+    public string PingText => _pingMs > 0 ? $"{_pingMs}ms" : "—";
     [JsonPropertyName("free")]
     public bool Free
     {
@@ -152,9 +156,25 @@ public sealed class ServersDto
     [JsonPropertyName("count")] public int Count { get; set; }
     [JsonPropertyName("updated_at")] public string? UpdatedAt { get; set; }
     [JsonPropertyName("refreshing")] public bool Refreshing { get; set; }
+    [JsonPropertyName("refresh")] public RefreshStatusDto? Refresh { get; set; }
     [JsonPropertyName("groups")] public List<CountryGroupDto> Groups { get; set; } = new();
     [JsonPropertyName("groups_premium")] public List<CountryGroupDto> GroupsPremium { get; set; } = new();
     [JsonPropertyName("groups_sanctioned")] public List<CountryGroupDto> GroupsSanctioned { get; set; } = new();
+}
+
+/// <summary>Last refresh outcome, so the UI can explain an empty list.</summary>
+public sealed class RefreshStatusDto
+{
+    [JsonPropertyName("fetched")] public int Fetched { get; set; }
+    [JsonPropertyName("published")] public int Published { get; set; }
+    [JsonPropertyName("error")] public string? Error { get; set; }
+}
+
+/// <summary>This install's device fingerprint (GET /api/device).</summary>
+public sealed class DeviceDto
+{
+    [JsonPropertyName("device_id")] public string? DeviceId { get; set; }
+    [JsonPropertyName("device_type")] public string? DeviceType { get; set; }
 }
 
 /// <summary>Instagram Safe Mode state (GET/POST /api/safemode).</summary>
@@ -372,6 +392,10 @@ public sealed class ApiClient : IDisposable
 
     public Task<ServersDto?> GetServersAsync(CancellationToken ct = default)
         => GetAsync<ServersDto>("/api/servers", ct);
+
+    /// <summary>GET /api/device — this install's device fingerprint.</summary>
+    public Task<DeviceDto?> GetDeviceIdAsync(CancellationToken ct = default)
+        => GetAsync<DeviceDto>("/api/device", ct);
 
     /// <summary>POST /api/servers/refresh — manual fast refresh (≤5 s).</summary>
     public async Task<bool> RefreshServersAsync(CancellationToken ct = default)

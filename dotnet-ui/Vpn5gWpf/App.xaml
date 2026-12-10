@@ -4,29 +4,31 @@
              ShutdownMode="OnMainWindowClose">
   <!--
     VPN 5G WPF — design system.
-    Neumorphic light theme (same family as the Android app's "Neu" components):
-    background #E6EAF0, light shadow = white (top-left), dark shadow = #A9B1C6
-    (bottom-right). Every interactive element animates on hover/press with the
-    SAME timing (150ms in / 180ms out, CubicEase EaseOut) so the app feels
-    like one coherent system. Animations touch only RenderTransform scale
-    and shadow Opacity — both composited on the render thread, never the
-    UI thread — so the window stays responsive while anything animates.
+    Android dark palette (Vpn5gMotion.kt, 1.1.49): near-black background
+    #0B0C0E, charcoal cards #1A1D21 with #2C3138 borders, text #F1F5F9,
+    muted #94A3B8, teal primary #0E7C86, gold Pro accent #C9A227, red
+    "5G" #E5484D, green #22C55E. Every interactive element animates on
+    hover/press with the SAME timing (150ms in / 180ms out, CubicEase
+    EaseOut) so the app feels like one coherent system. Animations touch
+    only RenderTransform scale and shadow Opacity — both composited on
+    the render thread, never the UI thread — so the window stays
+    responsive while anything animates.
     (WPF has no true 3D tilt for 2D controls; the "3D lift" is scale +
     translate + shadow growth, which reads as the item rising toward you.)
   -->
   <Application.Resources>
     <ResourceDictionary>
-      <Color x:Key="NeuBackgroundColor">#E6EAF0</Color>
-      <Color x:Key="NeuSurfaceColor">#E6EAF0</Color>
-      <Color x:Key="NeuLightColor">#FFFFFF</Color>
-      <Color x:Key="NeuDarkColor">#A9B1C6</Color>
-      <Color x:Key="NeuTextColor">#1E293B</Color>
-      <Color x:Key="NeuMutedColor">#64748B</Color>
-      <Color x:Key="AccentTealColor">#0F766E</Color>
+      <Color x:Key="NeuBackgroundColor">#0B0C0E</Color>
+      <Color x:Key="NeuSurfaceColor">#1A1D21</Color>
+      <Color x:Key="NeuLightColor">#2C3138</Color>
+      <Color x:Key="NeuDarkColor">#000000</Color>
+      <Color x:Key="NeuTextColor">#F1F5F9</Color>
+      <Color x:Key="NeuMutedColor">#94A3B8</Color>
+      <Color x:Key="AccentTealColor">#0E7C86</Color>
       <Color x:Key="AccentTealDarkColor">#0B5E57</Color>
-      <Color x:Key="AccentGoldColor">#B9975B</Color>
-      <Color x:Key="DangerColor">#DC2626</Color>
-      <Color x:Key="SuccessColor">#16A34A</Color>
+      <Color x:Key="AccentGoldColor">#C9A227</Color>
+      <Color x:Key="DangerColor">#E5484D</Color>
+      <Color x:Key="SuccessColor">#22C55E</Color>
 
       <SolidColorBrush x:Key="NeuBackgroundBrush" Color="{StaticResource NeuBackgroundColor}"/>
       <SolidColorBrush x:Key="NeuSurfaceBrush" Color="{StaticResource NeuSurfaceColor}"/>
@@ -302,7 +304,7 @@
                   </Trigger.ExitActions>
                 </Trigger>
                 <Trigger Property="IsSelected" Value="True">
-                  <Setter TargetName="RowBg" Property="Background" Value="#D3E8E4"/>
+                  <Setter TargetName="RowBg" Property="Background" Value="#143A3E"/>
                 </Trigger>
               </ControlTemplate.Triggers>
             </ControlTemplate>
@@ -312,9 +314,9 @@
 
       <!-- ================= Text inputs (inset look) ================= -->
       <Style x:Key="NeuTextBoxStyle" TargetType="TextBox">
-        <Setter Property="Background" Value="#DDE3EC"/>
+        <Setter Property="Background" Value="#24282D"/>
         <Setter Property="Foreground" Value="{StaticResource NeuTextBrush}"/>
-        <Setter Property="BorderBrush" Value="#C2CEDD"/>
+        <Setter Property="BorderBrush" Value="#2C3138"/>
         <Setter Property="BorderThickness" Value="1"/>
         <Setter Property="Padding" Value="10,8"/>
         <Setter Property="FontSize" Value="14"/>
@@ -328,7 +330,7 @@
               <ControlTemplate.Triggers>
                 <Trigger Property="IsFocused" Value="True">
                   <Setter Property="BorderBrush" Value="{StaticResource AccentTealBrush}"/>
-                  <Setter Property="Background" Value="#E4E9F1"/>
+                  <Setter Property="Background" Value="#2C3138"/>
                 </Trigger>
                 <Trigger Property="IsEnabled" Value="False">
                   <Setter Property="Opacity" Value="0.5"/>
@@ -341,9 +343,9 @@
 
       <!-- PasswordBox: same inset look. -->
       <Style x:Key="NeuPasswordBoxStyle" TargetType="PasswordBox">
-        <Setter Property="Background" Value="#DDE3EC"/>
+        <Setter Property="Background" Value="#24282D"/>
         <Setter Property="Foreground" Value="{StaticResource NeuTextBrush}"/>
-        <Setter Property="BorderBrush" Value="#C2CEDD"/>
+        <Setter Property="BorderBrush" Value="#2C3138"/>
         <Setter Property="BorderThickness" Value="1"/>
         <Setter Property="Padding" Value="10,8"/>
         <Setter Property="FontSize" Value="14"/>
@@ -357,7 +359,7 @@
               <ControlTemplate.Triggers>
                 <Trigger Property="IsFocused" Value="True">
                   <Setter Property="BorderBrush" Value="{StaticResource AccentTealBrush}"/>
-                  <Setter Property="Background" Value="#E4E9F1"/>
+                  <Setter Property="Background" Value="#2C3138"/>
                 </Trigger>
               </ControlTemplate.Triggers>
             </ControlTemplate>
@@ -373,7 +375,7 @@
         <Setter Property="Template">
           <Setter.Value>
             <ControlTemplate TargetType="ToggleButton">
-              <Border x:Name="Track" Background="#C2CEDD" CornerRadius="14">
+              <Border x:Name="Track" Background="#3A4048" CornerRadius="14">
                 <Ellipse x:Name="Thumb" Width="22" Height="22" Fill="White" HorizontalAlignment="Left" Margin="3,0,0,0">
                   <Ellipse.RenderTransform><TranslateTransform X="0"/></Ellipse.RenderTransform>
                   <Ellipse.Effect>
@@ -412,7 +414,7 @@
       <!-- ================= Progress bar (volume / update) ================= -->
       <Style x:Key="NeuProgressBarStyle" TargetType="ProgressBar">
         <Setter Property="Height" Value="10"/>
-        <Setter Property="Background" Value="#D3DAE6"/>
+        <Setter Property="Background" Value="#2C3138"/>
         <Setter Property="Foreground" Value="{StaticResource AccentTealBrush}"/>
         <Setter Property="BorderThickness" Value="0"/>
         <Setter Property="Template">

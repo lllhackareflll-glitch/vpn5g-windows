@@ -42,7 +42,9 @@ func parseLink(raw string) (*ServerEntry, error) {
 		network := firstNonEmpty(q.Get("type"), "tcp")
 		serviceName := ""
 		if strings.ToLower(network) == "grpc" {
-			serviceName = q.Get("path")
+			// Android's parser reads serviceName; live links carry
+			// serviceName= and (almost) never path= for gRPC.
+			serviceName = firstNonEmpty(q.Get("serviceName"), q.Get("path"))
 		}
 		return &ServerEntry{
 			ID:          entryID(raw),
@@ -87,7 +89,7 @@ func parseLink(raw string) (*ServerEntry, error) {
 		network := firstNonEmpty(vm.Net, "tcp")
 		serviceName := ""
 		if strings.ToLower(network) == "grpc" {
-			serviceName = vm.Path
+			serviceName = firstNonEmpty(vm.ServiceName, vm.Path)
 		}
 		return &ServerEntry{
 			ID:          entryID(raw),
@@ -169,12 +171,15 @@ type vmessJSON struct {
 	Type string          `json:"type"`
 	Host string          `json:"host"`
 	Path string          `json:"path"`
-	TLS  string          `json:"tls"`
-	SNI  string          `json:"sni"`
-	FP   string          `json:"fp"`
-	Ps   string          `json:"ps"`
-	Alpn string          `json:"alpn"`
-	Scy  string          `json:"scy"`
+	// serviceName is the gRPC service name when present; Path is the
+	// fallback (same rule as the vless/trojan branch above).
+	ServiceName string `json:"serviceName"`
+	TLS         string `json:"tls"`
+	SNI         string `json:"sni"`
+	FP          string `json:"fp"`
+	Ps          string `json:"ps"`
+	Alpn        string `json:"alpn"`
+	Scy         string `json:"scy"`
 }
 
 func (v *vmessJSON) PortNum() int { return rawPort(v.Port) }
@@ -224,14 +229,22 @@ func parseSS(raw string) (host string, port int, method, password string, err er
 	if i := strings.Index(rest, "#"); i >= 0 {
 		rest = rest[:i]
 	}
+	// A query (?plugin=...) trails host:port — strip it before any
+	// parsing, or splitHostPort chokes on "443?plugin=...".
+	if i := strings.Index(rest, "?"); i >= 0 {
+		rest = rest[:i]
+	}
 	if at := strings.LastIndex(rest, "@"); at >= 0 {
 		userinfo := rest[:at]
 		hostport := rest[at+1:]
-		if decoded, derr := decodeB64Flexible(userinfo); derr == nil && strings.Contains(string(decoded), ":") {
-			userinfo = string(decoded)
-		}
+		// Unescape FIRST: %3D%3D padding must become "==" before the
+		// base64 decode, or the decode fails and the link is dropped
+		// with "ss missing method:password".
 		if u, uerr := url.PathUnescape(userinfo); uerr == nil {
 			userinfo = u
+		}
+		if decoded, derr := decodeB64Flexible(userinfo); derr == nil && strings.Contains(string(decoded), ":") {
+			userinfo = string(decoded)
 		}
 		i := strings.Index(userinfo, ":")
 		if i < 0 {
@@ -261,6 +274,11 @@ func parseSS(raw string) (host string, port int, method, password string, err er
 }
 
 func splitHostPort(hostport string) (string, int, error) {
+	// Defensive: strip any trailing query/fragment a caller missed
+	// ("443?plugin=..." must parse as port 443).
+	if i := strings.IndexAny(hostport, "?#"); i >= 0 {
+		hostport = hostport[:i]
+	}
 	hostport = strings.Trim(hostport, "[]")
 	// Last colon separates the port (handles IPv6 in brackets too).
 	i := strings.LastIndex(hostport, ":")
