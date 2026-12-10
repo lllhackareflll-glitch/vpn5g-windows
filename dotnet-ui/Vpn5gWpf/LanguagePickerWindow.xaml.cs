@@ -19,7 +19,7 @@ public partial class LanguagePickerWindow : Window
 
     private void LanguageButton_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is Button b && b.Tag is string code)
+        if (sender is System.Windows.Controls.Button b && b.Tag is string code)
         {
             SelectedLanguage = code;
             DialogResult = true;
