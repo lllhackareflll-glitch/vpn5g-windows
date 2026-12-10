@@ -41,7 +41,7 @@
 ;
 ; This file must stay UTF-8 with BOM so the Persian text survives.
 
-#define AppVersion "1.1.50"
+#define AppVersion "1.1.51"
 #define AppName "TAHA VPN 5G"
 #define ExtensionID "piknplkcmlhcmpngpjobbcflldoeailb"
 
@@ -206,8 +206,16 @@ Filename: "{app}\Vpn5gWpf.exe"; Description: "اجرای {#AppName}"; Flags: now
 ;    (loopback-only endpoint; fails silently when the app is not running).
 Filename: "{sys}\curl.exe"; Parameters: "-s -m 5 -X POST http://127.0.0.1:17890/api/quit"; Flags: runhidden skipifdoesntexist
 ; 2) Fallbacks: make sure no tunnel process survives the uninstall.
-Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM Vpn5gWpf.exe"; Flags: runhidden
-Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM vpn5g.exe"; Flags: runhidden
+;    1.1.51: /T kills the whole process tree — the engine is a child of
+;    the UI, so killing only Vpn5gWpf.exe used to leave an orphaned
+;    vpn5g.exe holding its files (and the port) behind, which made the
+;    uninstall fail on locked files. Note: the uninstaller itself never
+;    checks disk space — a "not enough space (1123 MB)" dialog can only
+;    come from re-running the SETUP exe (which checks free space before
+;    installing ~200 MB), not from unins000.exe. Removal must use the
+;    Start Menu "حذف" entry (unins000.exe), not the setup exe.
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM Vpn5gWpf.exe"; Flags: runhidden
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM vpn5g.exe"; Flags: runhidden
 
 [UninstallDelete]
 Type: files; Name: "{app}\com.taha97kh.vpn5g.json"

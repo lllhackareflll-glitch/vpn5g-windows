@@ -38,6 +38,9 @@ public partial class MainWindow : Window
     private bool _engineReady;
     private bool _quitting;
     private bool _diagnosticsUploaded;
+    private DateTime _lastEngineRetryUtc = DateTime.MinValue;
+    private bool _engineStartInFlight;
+    private readonly object _engineStartLock = new();
     private string? _engineVersion;
 
     private StatusDto? _status;
@@ -72,7 +75,7 @@ public partial class MainWindow : Window
     private readonly object _engineLogLock = new();
 
     /// <summary>
-    /// The real app version, from the assembly (csproj Version 1.1.50)
+    /// The real app version, from the assembly (csproj Version 1.1.51)
     /// — never a hardcoded string. The 1.1.47 literals here used to tell
     /// Aref he had 1.1.47 and "the newest version", so the updater never
     /// prompted him.
@@ -82,7 +85,7 @@ public partial class MainWindow : Window
         get
         {
             var v = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
-            return v is null ? "1.1.50" : $"{v.Major}.{v.Minor}.{v.Build}";
+            return v is null ? "1.1.51" : $"{v.Major}.{v.Minor}.{v.Build}";
         }
     }
 
@@ -94,6 +97,7 @@ public partial class MainWindow : Window
         AutoStartToggle.IsChecked = _autoStart;
         VersionText.Text = "v" + AppVersion;
         AboutText.Text = AppStrings.Get("about_text", AppVersion);
+        ProcessInfoText.Text = $"پردازش‌ها در Task Manager: Vpn5gWpf.exe (رابط کاربری، PID {Environment.ProcessId}) و vpn5g.exe (موتور)";
         UpdateSettingsText.Text = AppStrings.Get("update_settings", AppVersion);
         _searchPlaceholder = AppStrings.Get("search_placeholder");
         SearchBox.Text = _searchPlaceholder;
@@ -124,14 +128,19 @@ public partial class MainWindow : Window
             AnimateEntrance();
             ApplyLanguage();
             await LoadServerCacheAsync();
+            // 1.1.51: the poll timer starts BEFORE the engine — in 1.1.50
+            // a failed engine start threw inside StartEngineAsync and
+            // killed this whole handler, so the timer never started and
+            // no server ever loaded until the app was reopened. The timer
+            // also retries the engine (PollOnceAsync) while it is down.
+            _pollTimer.Start();
+            _updateCheckTimer.Start();
             await StartEngineAsync();
             // First-launch picker — AFTER the engine is up. 1.1.49
             // originally showed it modally before StartEngineAsync, which
             // blocked the engine on every fresh install (the smoke tests
             // proved it: no HTTP for 90 s, UI stuck at the picker).
             ShowLanguagePickerIfNeeded();
-            _pollTimer.Start();
-            _updateCheckTimer.Start();
             await UpdateBannerTickAsync(force: false);
             await RefreshAccountTabAsync();
             await LoadProfileLinksAsync();
@@ -351,7 +360,11 @@ public partial class MainWindow : Window
     private async Task ReplaceStaleEngineAsync()
     {
         try { await _api.QuitAsync().ConfigureAwait(false); } catch { }
-        for (var i = 0; i < 10; i++)
+        // 1.1.51: 5 s was not enough for a busy engine to exit (a stale
+        // holder that is still answering makes the bundled engine exit
+        // at once on its single-instance guard). Give the clean quit
+        // 15 s before escalating to a kill, and the kill 10 s.
+        for (var i = 0; i < 30; i++)
         {
             await Task.Delay(500).ConfigureAwait(false);
             if (await _api.GetConfigAsync().ConfigureAwait(false) is null) return;
@@ -365,7 +378,7 @@ public partial class MainWindow : Window
             }
         }
         catch { }
-        for (var i = 0; i < 6; i++)
+        for (var i = 0; i < 20; i++)
         {
             await Task.Delay(500).ConfigureAwait(false);
             if (await _api.GetConfigAsync().ConfigureAwait(false) is null) return;
@@ -373,8 +386,47 @@ public partial class MainWindow : Window
         WriteEngineLog("stale engine still answering after quit + kill — starting bundled engine anyway");
     }
 
+    /// <summary>
+    /// 1.1.51: single-flight guard for the engine start. Two concurrent
+    /// StartEngineAsync runs are NOT harmless: the second one can ADOPT
+    /// the engine the first one just started (setting _engineOwned =
+    /// false), and then /api/quit no longer shuts the WPF window down —
+    /// the smoke test caught exactly that (engine quit, UI stayed alive).
+    /// The poll loop retries every 10 s, so this guard is what keeps a
+    /// retry from ever overlapping a start that is still running.
+    /// </summary>
     private async Task StartEngineAsync()
     {
+        lock (_engineStartLock)
+        {
+            if (_engineStartInFlight) return;
+            _engineStartInFlight = true;
+            _lastEngineRetryUtc = DateTime.UtcNow;
+        }
+        try
+        {
+            await StartEngineAsyncCore().ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_engineStartLock) { _engineStartInFlight = false; }
+        }
+    }
+
+    private async Task StartEngineAsyncCore()
+    {
+        // 1.1.51: this whole body runs on thread-pool threads (every await
+        // uses ConfigureAwait(false)). In 1.1.50 the failure paths set
+        // EngineErrorBar.Visibility DIRECTLY from those threads, which
+        // throws InvalidOperationException; the exception escaped into the
+        // Loaded handler, killed it (the poll timer never started, no
+        // server ever loaded, and the diagnostics upload placed AFTER the
+        // throwing line never ran — hence 0 rows in the diagnostics table
+        // even though the engine was down). Every UI touch below goes
+        // through the dispatcher (ShowEngineError), and nothing here is
+        // allowed to fault the caller anymore.
+        try
+        {
         SetEngineState("در حال آماده‌سازی…");
         OpenEngineLog();
         // Engine already running (started by the installer, or a previous
@@ -419,15 +471,26 @@ public partial class MainWindow : Window
         }
         if (!_engineReady)
         {
-            EngineErrorBar.Visibility = Visibility.Visible;
-            SetEngineState("برنامه پاسخ نمی‌دهد.");
+            // Diagnostics FIRST: in 1.1.50 the upload sat after the
+            // cross-thread Visibility set that threw, so it never ran.
             _ = UploadDiagnosticsAsync("engine_unreachable");
+            ShowEngineError("برنامه پاسخ نمی‌دهد.");
             return;
         }
         await RefreshServersAsync().ConfigureAwait(false);
         await RefreshPlansAsync().ConfigureAwait(false);
         await RefreshSafeModeAsync().ConfigureAwait(false);
         ScheduleEmptyListDiagnosticsCheck();
+        }
+        catch (Exception ex)
+        {
+            // Never let the startup sequence die quietly: log it, upload
+            // diagnostics, show the error bar — and leave _engineReady
+            // false so the poll loop retries the engine every 10 s.
+            WriteEngineLog($"engine start failed: {ex.GetType().Name}: {ex.Message}");
+            _ = UploadDiagnosticsAsync("engine_unreachable");
+            ShowEngineError("برنامه پاسخ نمی‌دهد.");
+        }
     }
 
     /// <summary>
@@ -442,8 +505,8 @@ public partial class MainWindow : Window
         var exe = Path.Combine(ExeDir(), "vpn5g.exe");
         if (!File.Exists(exe))
         {
-            EngineErrorBar.Visibility = Visibility.Visible;
-            SetEngineState("فایل vpn5g.exe کنار برنامه پیدا نشد.");
+            _ = UploadDiagnosticsAsync("engine_missing");
+            ShowEngineError("فایل vpn5g.exe کنار برنامه پیدا نشد.");
             return false;
         }
         try
@@ -500,8 +563,8 @@ public partial class MainWindow : Window
         }
         catch
         {
-            EngineErrorBar.Visibility = Visibility.Visible;
-            SetEngineState("شروع برنامه ممکن نشد.");
+            _ = UploadDiagnosticsAsync("engine_unreachable");
+            ShowEngineError("شروع برنامه ممکن نشد.");
             return false;
         }
 
@@ -527,16 +590,16 @@ public partial class MainWindow : Window
                     WriteEngineLog($"our engine exited: stale engine (version {running.Version ?? "?"}) holds the port");
                     return false;
                 }
-                EngineErrorBar.Visibility = Visibility.Visible;
-                SetEngineState("برنامه زودتر از موعد بسته شد.");
+                _ = UploadDiagnosticsAsync("engine_unreachable");
+                ShowEngineError("برنامه زودتر از موعد بسته شد.");
                 return false;
             }
             var cfg = await _api.GetConfigAsync().ConfigureAwait(false);
             if (cfg is not null) return true;
             await Task.Delay(500).ConfigureAwait(false);
         }
-        EngineErrorBar.Visibility = Visibility.Visible;
-        SetEngineState("برنامه پاسخ نمی‌دهد.");
+        _ = UploadDiagnosticsAsync("engine_unreachable");
+        ShowEngineError("برنامه پاسخ نمی‌دهد.");
         return false;
     }
 
@@ -546,6 +609,28 @@ public partial class MainWindow : Window
         {
             StatusBarText.Text = text;
         });
+    }
+
+    /// <summary>
+    /// 1.1.51: the ONLY way engine-start code shows the error bar. Every
+    /// failure path runs on a thread-pool thread (ConfigureAwait(false)),
+    /// and setting EngineErrorBar.Visibility directly from one throws
+    /// InvalidOperationException — in 1.1.50 that throw killed the Loaded
+    /// handler, so the poll timer never started and no server ever loaded
+    /// until reopen. This routes the touch through the dispatcher, so it
+    /// can never throw that way again.
+    /// </summary>
+    private void ShowEngineError(string message)
+    {
+        try
+        {
+            Dispatcher.Invoke(() =>
+            {
+                EngineErrorBar.Visibility = Visibility.Visible;
+                StatusBarText.Text = message;
+            });
+        }
+        catch { /* Window closing — the poll loop reports it. */ }
     }
 
     // ------------------------------------------------------------ engine log
@@ -621,9 +706,11 @@ public partial class MainWindow : Window
     /// <summary>
     /// 30 s after the engine is ready, check whether the engine still
     /// answers: if /api/servers does not answer at all, the engine-side
-    /// uploader cannot run, so the UI uploads instead. When the engine
-    /// DOES answer, the empty-list case is the engine's own job
-    /// (diagnostics.go) and the UI stays quiet — no duplicate rows.
+    /// uploader cannot run, so the UI uploads instead. 1.1.51: also
+    /// upload when the engine answers but the list is still empty after
+    /// 30 s (reason "empty_server_list") — the engine-side uploader only
+    /// covers a stale engine that never got our code, so the UI is the
+    /// belt-and-braces for that case too.
     /// </summary>
     private void ScheduleEmptyListDiagnosticsCheck()
     {
@@ -636,6 +723,8 @@ public partial class MainWindow : Window
                 var servers = await _api.GetServersAsync().ConfigureAwait(false);
                 if (servers is null)
                     await UploadDiagnosticsAsync("engine_unreachable").ConfigureAwait(false);
+                else if (servers.Servers.Count == 0)
+                    await UploadDiagnosticsAsync("empty_server_list").ConfigureAwait(false);
             }
             catch { /* Best-effort only. */ }
         });
@@ -684,10 +773,12 @@ public partial class MainWindow : Window
     /// First-launch language picker (Android 1.1.41 parity): shows once.
     /// Non-modal on purpose: a modal dialog would block the UI thread and
     /// gate everything behind it (1.1.49 proved this blocks engine start
-    /// on a fresh install). Instead the main window disables itself until
-    /// the user picks (or closes the picker, which keeps Persian), and
-    /// the engine/timers keep running behind it. A saved choice is applied
-    /// silently.
+    /// on a fresh install). 1.1.51: the main window is NOT disabled while
+    /// the picker is open — in 1.1.50 IsEnabled=false left the window
+    /// looking dead (and unopenable) whenever the picker was missed or
+    /// sat behind the window; the picker is Topmost instead, and Persian
+    /// is the default if it is closed without a choice. The engine and
+    /// timers keep running behind it either way.
     /// </summary>
     private void ShowLanguagePickerIfNeeded()
     {
@@ -696,10 +787,9 @@ public partial class MainWindow : Window
             AppStrings.SetLanguage(saved);
             return;
         }
-        var picker = new LanguagePickerWindow { Owner = this };
+        var picker = new LanguagePickerWindow { Owner = this, Topmost = true };
         picker.Closed += (_, _) =>
         {
-            IsEnabled = true;
             if (picker.SelectedLanguage is string code)
             {
                 AppStrings.SetLanguage(code);
@@ -712,7 +802,6 @@ public partial class MainWindow : Window
             }
             ApplyLanguage();
         };
-        IsEnabled = false;
         picker.Show();
     }
 
@@ -799,6 +888,16 @@ public partial class MainWindow : Window
             "settings" => SettingsContent,
             _ => HomeContent,
         };
+        // 1.1.51: a tab tap must NEVER leave a panel or the nav invisible.
+        // In 1.1.50 every panel and the nav carried a base Opacity of 0
+        // and were only held visible by a HoldEnd animation clock — once
+        // a clock dropped (rapid taps, collapsed mid-animation), the panel
+        // and the whole nav vanished until the next tap re-animated them.
+        // Clear any stale clock and force full opacity here, every time.
+        shown.BeginAnimation(OpacityProperty, null);
+        shown.Opacity = 1;
+        BottomNav.BeginAnimation(OpacityProperty, null);
+        BottomNav.Opacity = 1;
         AnimateTabSwitch(shown);
         if (tab == "premium" || tab == "account") _ = RefreshAccountTabAsync();
         if (tab == "servers")
@@ -819,15 +918,15 @@ public partial class MainWindow : Window
         if (tab == "home") _ = LoadAnnouncementAsync();
     }
 
+    // 1.1.51: slide-only, NO opacity animation. In 1.1.50 this set
+    // el.Opacity = 0 and animated it back to 1 with a HoldEnd clock —
+    // the base value stayed 0, so a dropped clock left the panel
+    // invisible (blank tab) until the next tap. A transform can never
+    // hide the panel.
     private void AnimateTabSwitch(FrameworkElement el)
     {
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        el.Opacity = 0;
         if (el.RenderTransform is TranslateTransform tt) tt.X = 24;
-        el.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(300))
-        {
-            EasingFunction = ease,
-        });
         if (el.RenderTransform is TranslateTransform t2)
             t2.BeginAnimation(TranslateTransform.XProperty, new System.Windows.Media.Animation.DoubleAnimation(24, 0, TimeSpan.FromMilliseconds(300))
             {
@@ -839,10 +938,25 @@ public partial class MainWindow : Window
     private bool _pollInFlight;
     private async Task PollOnceAsync()
     {
-        if (_pollInFlight || !_engineReady) return;
+        if (_pollInFlight) return;
         _pollInFlight = true;
         try
         {
+            // 1.1.51: the engine is retried while it is down — in 1.1.50 a
+            // failed start was permanent until the user closed and reopened
+            // the app (the Loaded handler had died, and nothing retried).
+            // Retry at most once per 10 s; the guard below also restores
+            // any panel/nav that a dropped animation clock left invisible.
+            if (!_engineReady)
+            {
+                RestoreVisiblePanels();
+                if (DateTime.UtcNow - _lastEngineRetryUtc >= TimeSpan.FromSeconds(10))
+                {
+                    _lastEngineRetryUtc = DateTime.UtcNow;
+                    await StartEngineAsync().ConfigureAwait(false);
+                }
+                return;
+            }
             var status = await _api.GetStatusAsync().ConfigureAwait(false);
             if (status is null)
             {
@@ -870,6 +984,9 @@ public partial class MainWindow : Window
                 _engineVersion = status.Version;
                 EngineErrorBar.Visibility = Visibility.Collapsed;
                 RenderStatus(status);
+                RestoreVisiblePanels();
+                var enginePid = _engineProcess is not null && !_engineProcess.HasExited ? _engineProcess.Id.ToString() : "—";
+                ProcessInfoText.Text = $"پردازش‌ها در Task Manager: Vpn5gWpf.exe (رابط کاربری، PID {Environment.ProcessId}) و vpn5g.exe (موتور، PID {enginePid}) — نسخهٔ موتور: {status.Version ?? "؟"}";
             });
             if (status.Connected && !string.IsNullOrEmpty(status.ServerId))
                 _lastWorkingServerId = status.ServerId;
@@ -881,6 +998,37 @@ public partial class MainWindow : Window
         {
             _pollInFlight = false;
         }
+    }
+
+    /// <summary>
+    /// 1.1.51: safety net for the vanished-panel/nav bug. If any visible
+    /// content panel or the bottom nav ever reads Opacity &lt; 1 (a stale
+    /// HoldEnd animation clock from 1.1.50, or any future animation
+    /// hazard), clear the clock and force it fully visible. Must run on
+    /// the UI thread (or via Dispatcher.Invoke from a pool thread).
+    /// </summary>
+    private void RestoreVisiblePanels()
+    {
+        try
+        {
+            Dispatcher.Invoke(() =>
+            {
+                foreach (var panel in new FrameworkElement[] { HomeContent, ServersContent, PremiumContent, AccountContent, SettingsContent })
+                {
+                    if (panel.Visibility == Visibility.Visible && panel.Opacity < 1)
+                    {
+                        panel.BeginAnimation(OpacityProperty, null);
+                        panel.Opacity = 1;
+                    }
+                }
+                if (BottomNav.Opacity < 1)
+                {
+                    BottomNav.BeginAnimation(OpacityProperty, null);
+                    BottomNav.Opacity = 1;
+                }
+            });
+        }
+        catch { /* Window closing. */ }
     }
 
     private void RenderStatus(StatusDto s)
@@ -1857,19 +2005,42 @@ public partial class MainWindow : Window
         Hide();
         _ = Task.Run(async () =>
         {
-            if (_engineOwned)
+            // 1.1.51: ALWAYS ask the engine to quit — in 1.1.50 this was
+            // skipped when the engine was adopted (_engineOwned == false),
+            // so closing the window left an orphaned vpn5g.exe running
+            // with no window and no tray icon: invisible in Task Manager's
+            // Apps list, holding the port, and blocking the next launch
+            // (the new engine exits at once on the single-instance guard).
+            // An adopted engine belongs to this UI and nothing else.
+            try { await _api.QuitAsync().ConfigureAwait(false); } catch { }
+            try { await Task.Delay(800).ConfigureAwait(false); } catch { }
+            // Fallback: if the port still answers, kill by name so no
+            // orphan survives a failed /api/quit.
+            try
             {
-                await _api.QuitAsync().ConfigureAwait(false);
-                try { await Task.Delay(800).ConfigureAwait(false); } catch { }
+                if (await _api.GetConfigAsync().ConfigureAwait(false) is not null)
+                {
+                    foreach (var p in Process.GetProcessesByName("vpn5g"))
+                    {
+                        try { p.Kill(); } catch { }
+                        p.Dispose();
+                    }
+                }
             }
+            catch { }
             Dispatcher.Invoke(() => Close());
         });
     }
 
     // ----------------------------------------------------------- entrance anim
+    // 1.1.51: slide-only, NO opacity animation. In 1.1.50 this set
+    // BottomNav.Opacity = 0 and held it at 1 only with a HoldEnd clock —
+    // the base value stayed 0, so a dropped clock made the whole bottom
+    // nav vanish (the empty grey bar Aref saw) until a tab tap happened
+    // to re-animate a panel. A transform can never hide the nav.
     private void AnimateEntrance()
     {
-        // Staggered fade + rise (400 ms, 100 ms apart), matching the
+        // Staggered rise (400 ms, 100 ms apart), matching the
         // Android motion spec (tween 400 ms + 100 ms delay per element).
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
         var children = new FrameworkElement[] { BottomNav, VersionText };
@@ -1878,19 +2049,14 @@ public partial class MainWindow : Window
         {
             var translate = new TranslateTransform { Y = 12 };
             el.RenderTransform = translate;
-            el.Opacity = 0;
+            el.Opacity = 1;
+            el.BeginAnimation(OpacityProperty, null);
             var delay = index * 100;
-            var opacityAnim = new System.Windows.Media.Animation.DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(400))
-            {
-                BeginTime = TimeSpan.FromMilliseconds(delay),
-                EasingFunction = ease,
-            };
             var yAnim = new System.Windows.Media.Animation.DoubleAnimation(12, 0, TimeSpan.FromMilliseconds(400))
             {
                 BeginTime = TimeSpan.FromMilliseconds(delay),
                 EasingFunction = ease,
             };
-            el.BeginAnimation(OpacityProperty, opacityAnim);
             translate.BeginAnimation(TranslateTransform.YProperty, yAnim);
             index++;
         }

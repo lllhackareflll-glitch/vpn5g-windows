@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="TAHA VPN 5G" Width="500" Height="680" MinWidth="500" MinHeight="680"
-        ResizeMode="NoResize"
+        ResizeMode="CanMinimize"
         WindowStartupLocation="CenterScreen" FlowDirection="RightToLeft"
         Background="{StaticResource NeuBackgroundBrush}" Icon="icon.ico">
   <!--
@@ -86,7 +86,7 @@
         </TextBlock>
       </StackPanel>
       <Button x:Name="BellButton" Grid.Column="1" Content="🔔" FontSize="16" Style="{StaticResource NeuGhostButtonStyle}" Click="BellButton_Click" ToolTip="اعلان‌ها"/>
-      <TextBlock x:Name="VersionText" Grid.Column="2" Text="v1.1.50" FontSize="12" Foreground="{StaticResource NeuMutedBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+      <TextBlock x:Name="VersionText" Grid.Column="2" Text="v1.1.51" FontSize="12" Foreground="{StaticResource NeuMutedBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
     </Grid>
 
     <!-- Announcement bar -->
@@ -479,6 +479,10 @@
               <StackPanel>
                 <TextBlock x:Name="AboutTitle" Text="درباره" FontSize="14" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"/>
                 <TextBlock x:Name="AboutText" FontSize="12" Foreground="{StaticResource NeuMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                <!-- 1.1.51: process names + PIDs so the running app is
+                     findable in Task Manager (Details shows Vpn5gWpf.exe
+                     for the UI and vpn5g.exe for the engine). -->
+                <TextBlock x:Name="ProcessInfoText" FontSize="11" Foreground="{StaticResource NeuMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                 <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
                   <Button Content="وب‌سایت" Style="{StaticResource LinkButtonStyle}" Tag="https://vpn5g.surge.sh" Click="OpenUrlButton_Click"/>
                   <Button Content="ربات تلگرام" Style="{StaticResource LinkButtonStyle}" Tag="https://t.me/VPN5G_IRBot" Click="OpenUrlButton_Click"/>
