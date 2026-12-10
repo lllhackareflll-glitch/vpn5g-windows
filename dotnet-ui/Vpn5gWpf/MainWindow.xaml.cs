@@ -120,10 +120,14 @@ public partial class MainWindow : Window
         {
             SetupTray();
             AnimateEntrance();
-            ShowLanguagePickerIfNeeded();
             ApplyLanguage();
             await LoadServerCacheAsync();
             await StartEngineAsync();
+            // First-launch picker — AFTER the engine is up. 1.1.49
+            // originally showed it modally before StartEngineAsync, which
+            // blocked the engine on every fresh install (the smoke tests
+            // proved it: no HTTP for 90 s, UI stuck at the picker).
+            ShowLanguagePickerIfNeeded();
             _pollTimer.Start();
             _updateCheckTimer.Start();
             await UpdateBannerTickAsync(force: false);
@@ -462,8 +466,13 @@ public partial class MainWindow : Window
 
     // ------------------------------------------------------------ language
     /// <summary>
-    /// First-launch language picker (Android 1.1.41 parity): shows once,
-    /// before anything else. A saved choice is applied silently.
+    /// First-launch language picker (Android 1.1.41 parity): shows once.
+    /// Non-modal on purpose: a modal dialog would block the UI thread and
+    /// gate everything behind it (1.1.49 proved this blocks engine start
+    /// on a fresh install). Instead the main window disables itself until
+    /// the user picks (or closes the picker, which keeps Persian), and
+    /// the engine/timers keep running behind it. A saved choice is applied
+    /// silently.
     /// </summary>
     private void ShowLanguagePickerIfNeeded()
     {
@@ -473,16 +482,23 @@ public partial class MainWindow : Window
             return;
         }
         var picker = new LanguagePickerWindow { Owner = this };
-        if (picker.ShowDialog() == true && picker.SelectedLanguage is string code)
+        picker.Closed += (_, _) =>
         {
-            AppStrings.SetLanguage(code);
-            AppStrings.Save(code);
-        }
-        else
-        {
-            AppStrings.SetLanguage(AppStrings.DefaultLanguage);
-            AppStrings.Save(AppStrings.DefaultLanguage);
-        }
+            IsEnabled = true;
+            if (picker.SelectedLanguage is string code)
+            {
+                AppStrings.SetLanguage(code);
+                AppStrings.Save(code);
+            }
+            else
+            {
+                AppStrings.SetLanguage(AppStrings.DefaultLanguage);
+                AppStrings.Save(AppStrings.DefaultLanguage);
+            }
+            ApplyLanguage();
+        };
+        IsEnabled = false;
+        picker.Show();
     }
 
     /// <summary>

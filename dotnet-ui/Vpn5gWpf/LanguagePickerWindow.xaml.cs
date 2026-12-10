@@ -22,7 +22,9 @@ public partial class LanguagePickerWindow : Window
         if (sender is System.Windows.Controls.Button b && b.Tag is string code)
         {
             SelectedLanguage = code;
-            DialogResult = true;
+            // NOTE: non-modal (Show, not ShowDialog) — the main window
+            // disables itself until this closes. Never set DialogResult
+            // here: it throws on a non-modal window.
             Close();
         }
     }
