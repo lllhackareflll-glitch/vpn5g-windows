@@ -327,6 +327,18 @@ public sealed class ApiClient : IDisposable
     public const string AppConfigUrl =
         "https://atvcpfnnmwguhjvhbbfj.supabase.co/storage/v1/object/public/vpn5g-config/app_config.json";
 
+    /// <summary>Supabase REST endpoint for automatic diagnostics rows.</summary>
+    public const string DiagnosticsUrl =
+        "https://atvcpfnnmwguhjvhbbfj.supabase.co/rest/v1/diagnostics";
+
+    /// <summary>
+    /// Supabase anon key — a PUBLIC client key by design (the same key the
+    /// Go engine ships in auth.go); it only allows what the diagnostics
+    /// table's RLS policy grants (INSERT). Never a service key.
+    /// </summary>
+    public const string SupabaseAnonKey =
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImF0dmNwZm5ubXdndWhqdmhiYmZqIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU0MzQ1MjUsImV4cCI6MjExMTAxMDUyNX0.4Xm5jUrfVP3rkGBFbWaaY6xJ9BBBONaWzevUNbFg6J4";
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -613,6 +625,48 @@ public sealed class ApiClient : IDisposable
         catch
         {
             return new List<ProfileLinkDto>();
+        }
+    }
+
+    /// <summary>
+    /// POST a diagnostics row to Supabase (1.1.50: automatic log upload —
+    /// the user never sends engine.log by hand). Best-effort: never
+    /// throws, returns false on any failure (including 404/403 when the
+    /// diagnostics table/policy has not been set up yet — see
+    /// supabase-diagnostics.sql). No secrets: counts + refresh status +
+    /// a filtered tail of engine.log only, never server URIs.
+    /// </summary>
+    public async Task<bool> UploadDiagnosticsAsync(string reason, string uiVersion, string? engineVersion, string? deviceId, int serversCount, int fetched, int published, string? refreshError, IEnumerable<string> logTail, CancellationToken ct = default)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, DiagnosticsUrl);
+            req.Headers.TryAddWithoutValidation("apikey", SupabaseAnonKey);
+            req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + SupabaseAnonKey);
+            req.Headers.TryAddWithoutValidation("Prefer", "return=minimal");
+            req.Content = JsonContent.Create(new
+            {
+                app = "vpn5g-windows",
+                engine_version = engineVersion ?? "",
+                ui_version = uiVersion,
+                device_id = deviceId ?? "",
+                reason,
+                servers_count = serversCount,
+                fetched,
+                published,
+                refresh_error = refreshError ?? "",
+                uptime_seconds = 0,
+                platform = "windows",
+                log_tail = logTail,
+            }, options: JsonOptions);
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(10));
+            using var res = await _remote.SendAsync(req, cts.Token).ConfigureAwait(false);
+            return res.IsSuccessStatusCode;
+        }
+        catch
+        {
+            return false;
         }
     }
 

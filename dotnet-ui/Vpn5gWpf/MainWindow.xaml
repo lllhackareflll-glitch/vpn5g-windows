@@ -1,7 +1,8 @@
 <Window x:Class="Vpn5gWpf.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="TAHA VPN 5G" Width="560" Height="780" MinWidth="480" MinHeight="660"
+        Title="TAHA VPN 5G" Width="500" Height="680" MinWidth="500" MinHeight="680"
+        ResizeMode="NoResize"
         WindowStartupLocation="CenterScreen" FlowDirection="RightToLeft"
         Background="{StaticResource NeuBackgroundBrush}" Icon="icon.ico">
   <!--
@@ -18,7 +19,51 @@
     browser for its own UI (external buy/bot/ad links open in the system
     browser, like the web UI does).
   -->
-  <Grid Margin="16,12,16,8">
+  <!-- Animated background (1.1.50): picture + dimming scrim + two slow
+       drifting glows. Lightweight: one static image and two
+       TranslateTransform animations (24–32 s, auto-reverse, forever).
+       The scrim keeps every text readable; the picture's lower half is
+       already near-black. -->
+  <Grid>
+    <Grid x:Name="BackgroundLayer">
+      <Image Source="background.png" Stretch="UniformToFill" Opacity="0.85"/>
+      <Rectangle Fill="#0B0C0E" Opacity="0.45"/>
+      <Ellipse x:Name="GlowA" Width="280" Height="280" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="-90,-70,0,0" Opacity="0.5">
+        <Ellipse.Fill>
+          <RadialGradientBrush>
+            <GradientStop Color="#331EA08E" Offset="0"/>
+            <GradientStop Color="#001EA08E" Offset="1"/>
+          </RadialGradientBrush>
+        </Ellipse.Fill>
+        <Ellipse.RenderTransform>
+          <TranslateTransform x:Name="GlowATransform"/>
+        </Ellipse.RenderTransform>
+      </Ellipse>
+      <Ellipse x:Name="GlowB" Width="320" Height="320" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-100,-80" Opacity="0.4">
+        <Ellipse.Fill>
+          <RadialGradientBrush>
+            <GradientStop Color="#2614B8A6" Offset="0"/>
+            <GradientStop Color="#0014B8A6" Offset="1"/>
+          </RadialGradientBrush>
+        </Ellipse.Fill>
+        <Ellipse.RenderTransform>
+          <TranslateTransform x:Name="GlowBTransform"/>
+        </Ellipse.RenderTransform>
+      </Ellipse>
+      <Grid.Triggers>
+        <EventTrigger RoutedEvent="Grid.Loaded">
+          <BeginStoryboard>
+            <Storyboard RepeatBehavior="Forever" AutoReverse="True">
+              <DoubleAnimation Storyboard.TargetName="GlowATransform" Storyboard.TargetProperty="X" From="0" To="60" Duration="0:0:26"/>
+              <DoubleAnimation Storyboard.TargetName="GlowATransform" Storyboard.TargetProperty="Y" From="0" To="40" Duration="0:0:32"/>
+              <DoubleAnimation Storyboard.TargetName="GlowBTransform" Storyboard.TargetProperty="X" From="0" To="-50" Duration="0:0:30"/>
+              <DoubleAnimation Storyboard.TargetName="GlowBTransform" Storyboard.TargetProperty="Y" From="0" To="-35" Duration="0:0:24"/>
+            </Storyboard>
+          </BeginStoryboard>
+        </EventTrigger>
+      </Grid.Triggers>
+    </Grid>
+    <Grid Margin="16,12,16,8">
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
@@ -41,7 +86,7 @@
         </TextBlock>
       </StackPanel>
       <Button x:Name="BellButton" Grid.Column="1" Content="🔔" FontSize="16" Style="{StaticResource NeuGhostButtonStyle}" Click="BellButton_Click" ToolTip="اعلان‌ها"/>
-      <TextBlock x:Name="VersionText" Grid.Column="2" Text="v1.1.49" FontSize="12" Foreground="{StaticResource NeuMutedBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+      <TextBlock x:Name="VersionText" Grid.Column="2" Text="v1.1.50" FontSize="12" Foreground="{StaticResource NeuMutedBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
     </Grid>
 
     <!-- Announcement bar -->
@@ -291,15 +336,18 @@
                 <TextBlock x:Name="VolNote" FontSize="12" Foreground="{StaticResource NeuMutedBrush}" Margin="0,6,0,0"/>
               </StackPanel>
             </Border>
-            <Border Style="{StaticResource NeuCardStyle}" Margin="0,12,0,0">
+            <Border x:Name="RedeemSection" Style="{StaticResource NeuCardStyle}" Margin="0,12,0,0">
               <StackPanel>
                 <TextBlock x:Name="RedeemTitle" Text="ثبت کد اشتراک خریداری‌شده" FontSize="14" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"/>
                 <TextBox x:Name="RedeemCodeInput" Style="{StaticResource NeuTextBoxStyle}" Margin="0,8,0,0" FlowDirection="LeftToRight"/>
                 <Button x:Name="RedeemButton" Content="فعال کردن اشتراک" Style="{StaticResource NeuGoldButtonStyle}" Margin="0,8,0,0" Click="RedeemButton_Click"/>
-                <TextBlock x:Name="RedeemMsg" Foreground="{StaticResource SuccessBrush}" FontSize="13" Margin="0,6,0,0" Visibility="Collapsed"/>
-                <TextBlock x:Name="RedeemError" Foreground="{StaticResource DangerBrush}" FontSize="13" Margin="0,6,0,0" Visibility="Collapsed"/>
               </StackPanel>
             </Border>
+            <!-- 1.1.50: the result lines live OUTSIDE RedeemSection so the
+                 "اشتراک فعال شد" message stays visible after a successful
+                 redeem hides the section itself. -->
+            <TextBlock x:Name="RedeemMsg" Foreground="{StaticResource SuccessBrush}" FontSize="13" Margin="0,6,0,0" Visibility="Collapsed"/>
+            <TextBlock x:Name="RedeemError" Foreground="{StaticResource DangerBrush}" FontSize="13" Margin="0,6,0,0" Visibility="Collapsed"/>
             <Border Style="{StaticResource NeuCardStyle}" Margin="0,12,0,0">
               <StackPanel>
                 <TextBlock x:Name="PlansTitle" Text="طرح‌های اشتراک" FontSize="14" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"/>
@@ -475,5 +523,6 @@
         <TextBlock x:Name="StatusBarSpeeds" Grid.Column="2" FontSize="12" Foreground="{StaticResource NeuMutedBrush}" VerticalAlignment="Center"/>
       </Grid>
     </Border>
+  </Grid>
   </Grid>
 </Window>

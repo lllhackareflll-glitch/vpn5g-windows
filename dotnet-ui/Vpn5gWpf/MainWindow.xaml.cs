@@ -37,6 +37,8 @@ public partial class MainWindow : Window
     private bool _engineOwned;
     private bool _engineReady;
     private bool _quitting;
+    private bool _diagnosticsUploaded;
+    private string? _engineVersion;
 
     private StatusDto? _status;
     private readonly ObservableCollection<ServerDto> _servers = new();
@@ -70,7 +72,7 @@ public partial class MainWindow : Window
     private readonly object _engineLogLock = new();
 
     /// <summary>
-    /// The real app version, from the assembly (csproj Version 1.1.49)
+    /// The real app version, from the assembly (csproj Version 1.1.50)
     /// — never a hardcoded string. The 1.1.47 literals here used to tell
     /// Aref he had 1.1.47 and "the newest version", so the updater never
     /// prompted him.
@@ -80,7 +82,7 @@ public partial class MainWindow : Window
         get
         {
             var v = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
-            return v is null ? "1.1.49" : $"{v.Major}.{v.Minor}.{v.Build}";
+            return v is null ? "1.1.50" : $"{v.Major}.{v.Minor}.{v.Build}";
         }
     }
 
@@ -318,29 +320,131 @@ public partial class MainWindow : Window
     }
 
     // ------------------------------------------------------------ engine start
+    /// <summary>
+    /// Engine version handshake (1.1.50): the engine reports its version
+    /// in /api/config ("v1.1.49", "v1.1.50", ...); the UI compares it with
+    /// its own assembly version. A mismatch — or a missing version — means
+    /// a STALE engine (e.g. 1.1.48 still running on 127.0.0.1:17890 from a
+    /// previous install). Never silently adopt it: 1.1.48 serves zero
+    /// servers, which is exactly the "installed 1.1.49, no servers"
+    /// report. The engine version string carries a "v" prefix; the UI
+    /// version does not — normalize before comparing.
+    /// </summary>
+    private static string NormalizeVersion(string? v)
+        => (v ?? "").Trim().TrimStart('v', 'V');
+
+    private static bool EngineVersionMatches(string? engineVersion)
+    {
+        var ev = NormalizeVersion(engineVersion);
+        return !string.IsNullOrEmpty(ev)
+            && string.Equals(ev, AppVersion, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Replace a stale engine that holds 127.0.0.1:17890: ask it to quit
+    /// cleanly first (POST /api/quit), wait for the port to go quiet,
+    /// then kill any remaining vpn5g.exe by name. Our own engine is not
+    /// started yet at this point, so any vpn5g process here is stale by
+    /// definition. Best-effort: the caller starts the bundled engine
+    /// afterwards either way.
+    /// </summary>
+    private async Task ReplaceStaleEngineAsync()
+    {
+        try { await _api.QuitAsync().ConfigureAwait(false); } catch { }
+        for (var i = 0; i < 10; i++)
+        {
+            await Task.Delay(500).ConfigureAwait(false);
+            if (await _api.GetConfigAsync().ConfigureAwait(false) is null) return;
+        }
+        try
+        {
+            foreach (var p in Process.GetProcessesByName("vpn5g"))
+            {
+                try { p.Kill(); } catch { }
+                p.Dispose();
+            }
+        }
+        catch { }
+        for (var i = 0; i < 6; i++)
+        {
+            await Task.Delay(500).ConfigureAwait(false);
+            if (await _api.GetConfigAsync().ConfigureAwait(false) is null) return;
+        }
+        WriteEngineLog("stale engine still answering after quit + kill — starting bundled engine anyway");
+    }
+
     private async Task StartEngineAsync()
     {
         SetEngineState("در حال آماده‌سازی…");
+        OpenEngineLog();
         // Engine already running (started by the installer, or a previous
-        // session that is still alive)?
+        // session that is still alive)? Adopt it ONLY when it reports
+        // our version — a stale engine is replaced, never adopted.
         var config = await _api.GetConfigAsync().ConfigureAwait(false);
         if (config is not null)
         {
-            _engineOwned = false;
-            _engineReady = true;
-            await RefreshServersAsync().ConfigureAwait(false);
-            await RefreshPlansAsync().ConfigureAwait(false);
-            await RefreshSafeModeAsync().ConfigureAwait(false);
-            return;
+            if (EngineVersionMatches(config.Version))
+            {
+                _engineOwned = false;
+                _engineReady = true;
+                _engineVersion = config.Version;
+                await RefreshServersAsync().ConfigureAwait(false);
+                await RefreshPlansAsync().ConfigureAwait(false);
+                await RefreshSafeModeAsync().ConfigureAwait(false);
+                ScheduleEmptyListDiagnosticsCheck();
+                return;
+            }
+            WriteEngineLog($"stale engine answering (version {config.Version ?? "?"}) — expected v{AppVersion}, replacing it");
+            await ReplaceStaleEngineAsync().ConfigureAwait(false);
         }
 
-        // Start the engine as a child process.
+        // Start the bundled engine (up to 2 attempts: our process can
+        // exit at once when the single-instance guard finds an engine
+        // we have not killed yet).
+        for (var attempt = 0; attempt < 2 && !_engineReady; attempt++)
+        {
+            if (!await StartBundledEngineAndWaitAsync().ConfigureAwait(false))
+                continue;
+            // The engine that finally answered must be OUR version.
+            config = await _api.GetConfigAsync().ConfigureAwait(false);
+            if (!EngineVersionMatches(config?.Version))
+            {
+                WriteEngineLog($"engine answering is not v{AppVersion} (got {config?.Version ?? "?"}) — replacing it");
+                await ReplaceStaleEngineAsync().ConfigureAwait(false);
+                _engineReady = false;
+                continue;
+            }
+            _engineReady = true;
+            _engineVersion = config?.Version;
+        }
+        if (!_engineReady)
+        {
+            EngineErrorBar.Visibility = Visibility.Visible;
+            SetEngineState("برنامه پاسخ نمی‌دهد.");
+            _ = UploadDiagnosticsAsync("engine_unreachable");
+            return;
+        }
+        await RefreshServersAsync().ConfigureAwait(false);
+        await RefreshPlansAsync().ConfigureAwait(false);
+        await RefreshSafeModeAsync().ConfigureAwait(false);
+        ScheduleEmptyListDiagnosticsCheck();
+    }
+
+    /// <summary>
+    /// Start the bundled vpn5g.exe as a child process and wait (≤30 s)
+    /// for its local API. True when some engine answers afterwards (ours
+    /// or an already-running one with our version — the caller re-checks
+    /// the version). False when the process exited early or never
+    /// answered; the caller may replace a stale holder and retry once.
+    /// </summary>
+    private async Task<bool> StartBundledEngineAndWaitAsync()
+    {
         var exe = Path.Combine(ExeDir(), "vpn5g.exe");
         if (!File.Exists(exe))
         {
             EngineErrorBar.Visibility = Visibility.Visible;
             SetEngineState("فایل vpn5g.exe کنار برنامه پیدا نشد.");
-            return;
+            return false;
         }
         try
         {
@@ -398,7 +502,7 @@ public partial class MainWindow : Window
         {
             EngineErrorBar.Visibility = Visibility.Visible;
             SetEngineState("شروع برنامه ممکن نشد.");
-            return;
+            return false;
         }
 
         // Wait for the local API (up to 30 s), polling every 500 ms.
@@ -409,25 +513,31 @@ public partial class MainWindow : Window
             {
                 // The engine's own single-instance guard may have exited
                 // because another copy is already running — re-check once.
-                config = await _api.GetConfigAsync().ConfigureAwait(false);
-                if (config is not null) { _engineReady = true; _engineOwned = false; break; }
+                var running = await _api.GetConfigAsync().ConfigureAwait(false);
+                if (running is not null)
+                {
+                    if (EngineVersionMatches(running.Version))
+                    {
+                        _engineReady = true;
+                        _engineOwned = false;
+                        return true;
+                    }
+                    // A STALE engine holds the port — the caller replaces
+                    // it and retries; never adopt it here.
+                    WriteEngineLog($"our engine exited: stale engine (version {running.Version ?? "?"}) holds the port");
+                    return false;
+                }
                 EngineErrorBar.Visibility = Visibility.Visible;
                 SetEngineState("برنامه زودتر از موعد بسته شد.");
-                return;
+                return false;
             }
-            config = await _api.GetConfigAsync().ConfigureAwait(false);
-            if (config is not null) { _engineReady = true; break; }
+            var cfg = await _api.GetConfigAsync().ConfigureAwait(false);
+            if (cfg is not null) return true;
             await Task.Delay(500).ConfigureAwait(false);
         }
-        if (!_engineReady)
-        {
-            EngineErrorBar.Visibility = Visibility.Visible;
-            SetEngineState("برنامه پاسخ نمی‌دهد.");
-            return;
-        }
-        await RefreshServersAsync().ConfigureAwait(false);
-        await RefreshPlansAsync().ConfigureAwait(false);
-        await RefreshSafeModeAsync().ConfigureAwait(false);
+        EngineErrorBar.Visibility = Visibility.Visible;
+        SetEngineState("برنامه پاسخ نمی‌دهد.");
+        return false;
     }
 
     private void SetEngineState(string text)
@@ -446,6 +556,7 @@ public partial class MainWindow : Window
     /// </summary>
     private void OpenEngineLog()
     {
+        if (_engineLogWriter is not null) return;
         try
         {
             var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), LocalAppFolder);
@@ -462,6 +573,110 @@ public partial class MainWindow : Window
         {
             try { _engineLogWriter?.WriteLine($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {line}"); } catch { }
         }
+    }
+
+    // ------------------------------------------------------------ diagnostics
+    /// <summary>
+    /// Automatic diagnostics upload, UI side (1.1.50 — Aref's order:
+    /// "check the log without me sending it"). The engine uploads by
+    /// itself when its list stays empty; the UI uploads when the ENGINE
+    /// is unreachable (the case the engine cannot cover). Best-effort,
+    /// once per session, never blocks the UI. No secrets: counts +
+    /// refresh status + a filtered tail of engine.log only.
+    /// </summary>
+    private async Task UploadDiagnosticsAsync(string reason)
+    {
+        if (_diagnosticsUploaded) return;
+        _diagnosticsUploaded = true;
+        try
+        {
+            string? engineVersion = null;
+            string? deviceId = null;
+            int fetched = 0, published = 0;
+            string? refreshError = null;
+            try
+            {
+                var status = await _api.GetStatusAsync().ConfigureAwait(false);
+                engineVersion = status?.Version;
+                var servers = await _api.GetServersAsync().ConfigureAwait(false);
+                if (servers?.Refresh is not null)
+                {
+                    fetched = servers.Refresh.Fetched;
+                    published = servers.Refresh.Published;
+                    refreshError = servers.Refresh.Error;
+                }
+                var device = await _api.GetDeviceIdAsync().ConfigureAwait(false);
+                deviceId = device?.DeviceId;
+            }
+            catch { /* Engine unreachable — that IS the diagnostic. */ }
+            var ok = await _api.UploadDiagnosticsAsync(reason, AppVersion, engineVersion, deviceId,
+                _servers.Count, fetched, published, refreshError, ReadEngineLogTail()).ConfigureAwait(false);
+            WriteEngineLog(ok
+                ? $"diagnostics uploaded ({reason})"
+                : $"diagnostics upload failed ({reason}) — table/policy may not exist yet, see supabase-diagnostics.sql");
+        }
+        catch { /* Best-effort only. */ }
+    }
+
+    /// <summary>
+    /// 30 s after the engine is ready, check whether the engine still
+    /// answers: if /api/servers does not answer at all, the engine-side
+    /// uploader cannot run, so the UI uploads instead. When the engine
+    /// DOES answer, the empty-list case is the engine's own job
+    /// (diagnostics.go) and the UI stays quiet — no duplicate rows.
+    /// </summary>
+    private void ScheduleEmptyListDiagnosticsCheck()
+    {
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+            if (_quitting) return;
+            try
+            {
+                var servers = await _api.GetServersAsync().ConfigureAwait(false);
+                if (servers is null)
+                    await UploadDiagnosticsAsync("engine_unreachable").ConfigureAwait(false);
+            }
+            catch { /* Best-effort only. */ }
+        });
+    }
+
+    /// <summary>
+    /// Last ~120 lines of %LOCALAPPDATA%\TAHA VPN 5G\engine.log,
+    /// secret-filtered like the engine's own ring (diagnostics.go):
+    /// any line containing "://" (a config URI carries passwords) or a
+    /// secret word is dropped. Reads with FileShare.ReadWrite because
+    /// the writer holds the file open.
+    /// </summary>
+    private static List<string> ReadEngineLogTail()
+    {
+        var tail = new List<string>();
+        try
+        {
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), LocalAppFolder);
+            var path = Path.Combine(dir, "engine.log");
+            if (!File.Exists(path)) return tail;
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            var size = (int)Math.Min(fs.Length, 64 * 1024);
+            if (size <= 0) return tail;
+            var buf = new byte[size];
+            fs.Seek(-size, SeekOrigin.End);
+            _ = fs.Read(buf, 0, size);
+            var lines = System.Text.Encoding.UTF8.GetString(buf).Split('\n');
+            var start = Math.Max(0, lines.Length - 120);
+            for (var i = start; i < lines.Length; i++)
+            {
+                var line = lines[i].TrimEnd('\r');
+                if (line.Length == 0) continue;
+                var lower = line.ToLowerInvariant();
+                if (lower.Contains("://") || lower.Contains("password") || lower.Contains("token")
+                    || lower.Contains("secret") || lower.Contains("apikey") || lower.Contains("api_key")
+                    || lower.Contains("authorization") || lower.Contains("bearer")) continue;
+                tail.Add(line.Length > 300 ? line[..300] : line);
+            }
+        }
+        catch { /* Best-effort only. */ }
+        return tail;
     }
 
     // ------------------------------------------------------------ language
@@ -586,7 +801,21 @@ public partial class MainWindow : Window
         };
         AnimateTabSwitch(shown);
         if (tab == "premium" || tab == "account") _ = RefreshAccountTabAsync();
-        if (tab == "servers") _ = RefreshServersAsync();
+        if (tab == "servers")
+        {
+            // 1.1.50: navigation is decoupled from the refresh — the tab
+            // is already visible above; the refresh is posted to the
+            // dispatcher queue so nothing in it can delay the paint.
+            // And the page is never blank while loading: show the state
+            // immediately when the list is still empty.
+            if (_servers.Count == 0)
+            {
+                EmptyState.Visibility = Visibility.Visible;
+                EmptyStateText.Text = AppStrings.Get("empty_loading");
+            }
+            Dispatcher.BeginInvoke(new Action(() => _ = RefreshServersAsync()),
+                System.Windows.Threading.DispatcherPriority.Background);
+        }
         if (tab == "home") _ = LoadAnnouncementAsync();
     }
 
@@ -627,6 +856,7 @@ public partial class MainWindow : Window
                     // the app dies ~2s after launch. (1.1.46 crash fix.)
                     Dispatcher.Invoke(() =>
                     {
+                        _engineVersion = null;
                         EngineErrorBar.Visibility = Visibility.Visible;
                         StatusBarText.Text = "ارتباط با برنامه قطع شد.";
                     });
@@ -637,6 +867,7 @@ public partial class MainWindow : Window
             _status = status;
             Dispatcher.Invoke(() =>
             {
+                _engineVersion = status.Version;
                 EngineErrorBar.Visibility = Visibility.Collapsed;
                 RenderStatus(status);
             });
@@ -716,7 +947,18 @@ public partial class MainWindow : Window
         try
         {
             var res = await _api.GetServersAsync().ConfigureAwait(false);
-            if (res is null) return; // failed fetch: keep the stored list (never shrink)
+            if (res is null)
+            {
+                // 1.1.50: the engine did not answer at all — say so on the
+                // Servers page instead of leaving "در حال بررسی…" forever
+                // with an empty list and no retry.
+                Dispatcher.Invoke(() =>
+                {
+                    ServersCountText.Text = AppStrings.Get("empty_engine_unreachable");
+                    UpdateEmptyState(null);
+                });
+                return;
+            }
             Dispatcher.Invoke(() =>
             {
                 foreach (var s in res.Servers)
@@ -985,18 +1227,45 @@ public partial class MainWindow : Window
     /// empty list, say WHY (fetch failed vs ping found none vs still
     /// loading) and offer a retry button.
     /// </summary>
-    private void UpdateEmptyState(ServersDto res)
+    private void UpdateEmptyState(ServersDto? res)
     {
         if (_servers.Count > 0)
         {
             EmptyState.Visibility = Visibility.Collapsed;
             return;
         }
-        EmptyStateText.Text = res.Refresh?.Error switch
+        // 1.1.50: the empty state shows the ENGINE's actual state in
+        // plain words — is it alive, which version answered, and the
+        // last refresh outcome (fetched/published/error) — so the cause
+        // is visible on screen without the log. A reboot ruled out a
+        // stale engine, so the remaining suspects are: the engine not
+        // starting, the refresh publishing zero, or the UI hiding what
+        // the engine serves. This text tells which one it is.
+        var engineLine = _engineVersion is null
+            ? "موتور: پاسخ نمی‌دهد (روشن نیست یا کرش کرده)"
+            : $"موتور: روشن است (نسخه {NormalizeVersion(_engineVersion)})";
+        string detail;
+        string refreshLine;
+        if (res is null)
         {
-            "fetch_failed" => AppStrings.Get("empty_fetch_failed"),
-            _ => res.Refreshing ? AppStrings.Get("empty_loading") : AppStrings.Get("empty_none"),
-        };
+            // 1.1.50: res is null when the engine did not answer at all —
+            // still show the state (with retry) instead of a blank page.
+            detail = AppStrings.Get("empty_engine_unreachable");
+            refreshLine = "آخرین بروزرسانی: —";
+        }
+        else
+        {
+            detail = res.Refresh?.Error switch
+            {
+                "fetch_failed" => AppStrings.Get("empty_fetch_failed"),
+                _ => res.Refreshing ? AppStrings.Get("empty_loading") : AppStrings.Get("empty_none"),
+            };
+            refreshLine = res.Refresh is null
+                ? "آخرین بروزرسانی: —"
+                : $"دریافت‌شده: {res.Refresh.Fetched} — منتشرشده: {res.Refresh.Published}"
+                  + (string.IsNullOrEmpty(res.Refresh.Error) ? "" : $" — خطا: {res.Refresh.Error}");
+        }
+        EmptyStateText.Text = $"{engineLine}\n{refreshLine}\n{detail}";
         EmptyState.Visibility = Visibility.Visible;
     }
 
@@ -1205,6 +1474,12 @@ public partial class MainWindow : Window
                 : sub.Gift
                     ? "اشتراک هدیه فعال است."
                     : "شما مشترک نیستید. با خرید اشتراک، همه‌ی سرورها باز می‌شود و محدودیت ۳۰ دقیقه‌ای حذف می‌شود.";
+            // 1.1.50: a user who already has a subscription never sees
+            // the redeem box — showing "ثبت کد اشتراک" under "۲۹ روز
+            // باقی مانده" only confuses. It is shown only with no active
+            // subscription (subscriber with days left, or gift).
+            var hasActiveSub = (sub.Subscriber && sub.RemainingDays > 0) || sub.Gift;
+            RedeemSection.Visibility = hasActiveSub ? Visibility.Collapsed : Visibility.Visible;
             if (sub.VolumeLimited)
             {
                 VolumeBlock.Visibility = Visibility.Visible;

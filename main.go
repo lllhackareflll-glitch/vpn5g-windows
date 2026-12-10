@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	appVersion     = "v1.1.49"
+	appVersion     = "v1.1.50"
 	proxyPort      = 10809
 	uiPort         = 17890
 	sessionMinutes = 30
@@ -59,6 +59,13 @@ func main() {
 	go volumeWatchdog(conn)
 
 	go store.refreshLoop()
+	go func() {
+		// 1.1.50: if the server list is still empty 30 s after start,
+		// send diagnostics automatically — the maintainer reads them
+		// from Supabase, the user never has to send a log file.
+		time.Sleep(30 * time.Second)
+		store.maybeUploadEmptyListDiagnostics()
+	}()
 	go remoteCfg.refreshLoop()
 	go updateCheckLoop()
 	go func() {

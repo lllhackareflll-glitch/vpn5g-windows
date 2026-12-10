@@ -98,7 +98,7 @@ jobs:
           path: wpf-out
 
       - name: Package VPN5G-Windows.zip
-        run: zip -j VPN5G-Windows.zip vpn5g.exe wpf-out/Vpn5gWpf.exe README.md README-FA.md
+        run: zip -j VPN5G-Windows.zip vpn5g.exe wpf-out/Vpn5gWpf.exe icon.ico README.md README-FA.md
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

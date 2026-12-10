@@ -59,6 +59,7 @@ public static class AppStrings
         ["statusbar_disconnected"] = new() { ["fa"] = "قطع است — از تب سرورها یک سرور را انتخاب کنید", ["en"] = "Disconnected — pick a server from Servers", ["az"] = "Qoşulmayıb — Serverlərdən server seçin" },
         ["no_announcement"] = new() { ["fa"] = "اعلان جدیدی نیست.", ["en"] = "No new announcements.", ["az"] = "Yeni bildiriş yoxdur." },
         ["empty_fetch_failed"] = new() { ["fa"] = "دریافت لیست سرورها ناموفق شد — اینترنت را بررسی کنید و دوباره تلاش کنید.", ["en"] = "Couldn't fetch the server list — check your connection and retry.", ["az"] = "Server siyahısı alına bilmədi — bağlantını yoxlayıb yenidən cəhd edin." },
+        ["empty_engine_unreachable"] = new() { ["fa"] = "ارتباط با موتور برنامه برقرار نشد — برنامه را ببندید و دوباره باز کنید، یا «تلاش دوباره» را بزنید.", ["en"] = "Couldn't reach the app engine — restart the app or press retry.", ["az"] = "Proqram mühərrikinə qoşulmaq olmadı — proqramı yenidən başladın və ya yenidən cəhd edin." },
         ["empty_none"] = new() { ["fa"] = "سروری پیدا نشد.", ["en"] = "No servers found.", ["az"] = "Server tapılmadı." },
         ["empty_loading"] = new() { ["fa"] = "در حال دریافت سرورها…", ["en"] = "Loading servers…", ["az"] = "Serverlər yüklənir…" },
         ["update_latest"] = new() { ["fa"] = "نسخه‌ی فعلی {0} است؛ جدیدترین نسخه را دارید.", ["en"] = "Version {0} is the latest.", ["az"] = "{0} versiyası ən sonuncudur." },

@@ -375,17 +375,20 @@ func (s *serverStore) refreshFast() {
 
 	refreshErr := ""
 	if len(all) == 0 {
-		if firstLaunch {
-			// Nothing fetched and no cache: bundled snapshot fallback.
-			// This is what makes first launch work with no network.
-			for _, e := range bundledServers() {
-				add(e)
-			}
+		// Nothing fetched: fall back to the embedded snapshot, ALWAYS —
+		// not only on first launch (1.1.50). A stored list can be
+		// non-empty yet stale/empty after a sweep, and a refresh that
+		// fetches nothing must still show the bundled servers instead
+		// of leaving the user with an empty list. The merge below keeps
+		// every stored server too, so this never shrinks the list.
+		for _, e := range bundledServers() {
+			add(e)
 		}
 		if len(all) == 0 {
 			refreshErr = "fetch_failed"
-			log.Printf("refresh: all sources failed, keeping %d stored servers", len(stored))
+			log.Printf("refresh: all sources failed and no bundled snapshot, keeping %d stored servers", len(stored))
 			s.setRefreshStatus(0, len(stored), refreshErr)
+			s.maybeUploadEmptyListDiagnostics()
 			return
 		}
 	}
@@ -447,6 +450,9 @@ func (s *serverStore) refreshFast() {
 	s.saveDiskCache()
 	s.setRefreshStatus(len(all), len(published), refreshErr)
 	log.Printf("refresh: %d servers published (%d live this round)", len(published), len(live))
+	// 1.1.50: if the list is still empty, send diagnostics automatically
+	// (throttled, only after 30 s uptime) — see diagnostics.go.
+	s.maybeUploadEmptyListDiagnostics()
 
 	// Real-probe the fastest 24 in the background (Android standby
 	// liveness): TCP + TLS handshake; TLS-proven servers rank first for
@@ -594,6 +600,15 @@ func (s *serverStore) sweepStoredServers() {
 	liveByURI := map[string]int64{}
 	for _, e := range live {
 		liveByURI[e.URI] = e.PingMs
+	}
+	// 1.1.50: a sweep round that proves NOTHING live proves nothing
+	// about the servers — it proves the measurement path is broken
+	// (filtered network, no route to those hosts). Dropping the whole
+	// list on that evidence empties the UI seconds after a refresh
+	// published it. Keep everything and let the next refresh retry.
+	if len(live) == 0 {
+		log.Printf("sweep: 0 of %d servers answered — keeping the list, measurement path looks broken", len(cands))
+		return
 	}
 	s.mu.Lock()
 	var kept []*ServerEntry

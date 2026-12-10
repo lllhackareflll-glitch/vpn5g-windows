@@ -41,7 +41,7 @@
 ;
 ; This file must stay UTF-8 with BOM so the Persian text survives.
 
-#define AppVersion "1.1.49"
+#define AppVersion "1.1.50"
 #define AppName "TAHA VPN 5G"
 #define ExtensionID "piknplkcmlhcmpngpjobbcflldoeailb"
 
@@ -180,6 +180,10 @@ Source: "staging\vpn5g.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\Vpn5gWpf.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\nmhost.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\README-FA.md"; DestDir: "{app}"; Flags: ignoreversion
+; 1.1.50: the tray icon loads a loose icon.ico next to the exe
+; (GetTrayIcon), so it must ship with the app — not just as the
+; embedded assembly icon.
+Source: "staging\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
 ; Footer icons (extracted at setup time, shown on every wizard page).
 Source: "icons\telegram.png"; DestDir: "{tmp}"; Flags: dontcopy
 Source: "icons\globe.png"; DestDir: "{tmp}"; Flags: dontcopy
