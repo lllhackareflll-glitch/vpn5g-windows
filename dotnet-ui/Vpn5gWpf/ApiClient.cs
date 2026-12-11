@@ -635,8 +635,29 @@ public sealed class ApiClient : IDisposable
     /// diagnostics table/policy has not been set up yet — see
     /// supabase-diagnostics.sql). No secrets: counts + refresh status +
     /// a filtered tail of engine.log only, never server URIs.
+    /// 1.1.52: the JSON is built by BuildDiagnosticsJson so the UI can
+    /// save the exact payload to a local outbox file BEFORE posting —
+    /// a row must survive even if the user closes the app mid-upload.
     /// </summary>
-    public async Task<bool> UploadDiagnosticsAsync(string reason, string uiVersion, string? engineVersion, string? deviceId, int serversCount, int fetched, int published, string? refreshError, IEnumerable<string> logTail, CancellationToken ct = default)
+    public static string BuildDiagnosticsJson(string reason, string uiVersion, string? engineVersion, string? deviceId, int serversCount, int fetched, int published, string? refreshError, IEnumerable<string> logTail)
+        => JsonSerializer.Serialize(new
+        {
+            app = "vpn5g-windows",
+            engine_version = engineVersion ?? "",
+            ui_version = uiVersion,
+            device_id = deviceId ?? "",
+            reason,
+            servers_count = serversCount,
+            fetched,
+            published,
+            refresh_error = refreshError ?? "",
+            uptime_seconds = 0,
+            platform = "windows",
+            log_tail = logTail,
+        }, JsonOptions);
+
+    /// <summary>POST an already-built diagnostics JSON payload. See UploadDiagnosticsAsync.</summary>
+    public async Task<bool> UploadDiagnosticsJsonAsync(string json, CancellationToken ct = default)
     {
         try
         {
@@ -644,21 +665,7 @@ public sealed class ApiClient : IDisposable
             req.Headers.TryAddWithoutValidation("apikey", SupabaseAnonKey);
             req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + SupabaseAnonKey);
             req.Headers.TryAddWithoutValidation("Prefer", "return=minimal");
-            req.Content = JsonContent.Create(new
-            {
-                app = "vpn5g-windows",
-                engine_version = engineVersion ?? "",
-                ui_version = uiVersion,
-                device_id = deviceId ?? "",
-                reason,
-                servers_count = serversCount,
-                fetched,
-                published,
-                refresh_error = refreshError ?? "",
-                uptime_seconds = 0,
-                platform = "windows",
-                log_tail = logTail,
-            }, options: JsonOptions);
+            req.Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(TimeSpan.FromSeconds(10));
             using var res = await _remote.SendAsync(req, cts.Token).ConfigureAwait(false);
@@ -669,6 +676,11 @@ public sealed class ApiClient : IDisposable
             return false;
         }
     }
+
+    public async Task<bool> UploadDiagnosticsAsync(string reason, string uiVersion, string? engineVersion, string? deviceId, int serversCount, int fetched, int published, string? refreshError, IEnumerable<string> logTail, CancellationToken ct = default)
+        => await UploadDiagnosticsJsonAsync(
+            BuildDiagnosticsJson(reason, uiVersion, engineVersion, deviceId, serversCount, fetched, published, refreshError, logTail), ct)
+            .ConfigureAwait(false);
 
     /// <summary>Download a remote image (ad banner) as bytes. Null on any failure.</summary>
     public async Task<byte[]?> DownloadImageAsync(string url, CancellationToken ct = default)

@@ -38,6 +38,7 @@ public partial class MainWindow : Window
     private bool _engineReady;
     private bool _quitting;
     private bool _diagnosticsUploaded;
+    private bool _diagnosticsUploadInFlight;
     private DateTime _lastEngineRetryUtc = DateTime.MinValue;
     private bool _engineStartInFlight;
     private readonly object _engineStartLock = new();
@@ -75,7 +76,7 @@ public partial class MainWindow : Window
     private readonly object _engineLogLock = new();
 
     /// <summary>
-    /// The real app version, from the assembly (csproj Version 1.1.51)
+    /// The real app version, from the assembly (csproj Version 1.1.52)
     /// — never a hardcoded string. The 1.1.47 literals here used to tell
     /// Aref he had 1.1.47 and "the newest version", so the updater never
     /// prompted him.
@@ -85,7 +86,7 @@ public partial class MainWindow : Window
         get
         {
             var v = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
-            return v is null ? "1.1.51" : $"{v.Major}.{v.Minor}.{v.Build}";
+            return v is null ? "1.1.52" : $"{v.Major}.{v.Minor}.{v.Build}";
         }
     }
 
@@ -124,6 +125,11 @@ public partial class MainWindow : Window
 
         Loaded += async (_, _) =>
         {
+            // 1.1.52: FIRST — re-send any diagnostics row a previous run
+            // saved but never uploaded (app closed within seconds of the
+            // failure). The file survives the exit; the POST is retried
+            // here and, if killed again, on the next launch.
+            _ = FlushPendingDiagnosticsAsync();
             SetupTray();
             AnimateEntrance();
             ApplyLanguage();
@@ -387,6 +393,58 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
+    /// 1.1.52: kill a leftover vpn5g.exe that does NOT answer the local
+    /// API. Root cause of 1.1.51 failing on Aref's PC exactly like 1.1.50:
+    /// 1.1.50 left an orphaned engine holding the single-instance mutex
+    /// ("TAHA VPN 5G Single Instance", single_windows.go) while its HTTP
+    /// server was dead. Every new bundled engine then exits at once on the
+    /// guard, GetConfigAsync returns null, and ReplaceStaleEngineAsync is
+    /// never reached — it only replaces an engine that ANSWERS. The UI
+    /// retried the same doomed start forever (engine_unreachable), and the
+    /// installer was blocked the same way: SetupMutex is the same mutex, so
+    /// setup refuses to run while the invisible orphan lives, and nothing
+    /// is ever registered in Control Panel. Only runs when nothing
+    /// answers: a healthy engine is adopted, never killed.
+    /// </summary>
+    private async Task KillNonAnsweringEngineAsync()
+    {
+        try
+        {
+            var leftovers = Process.GetProcessesByName("vpn5g");
+            if (leftovers.Length == 0) return;
+            // Re-check right before killing: never kill an engine that answers.
+            if (await _api.GetConfigAsync().ConfigureAwait(false) is not null)
+            {
+                foreach (var p in leftovers) p.Dispose();
+                return;
+            }
+            foreach (var p in leftovers)
+            {
+                try
+                {
+                    WriteEngineLog($"killing non-answering leftover vpn5g.exe (pid {p.Id})");
+                    p.Kill();
+                }
+                catch (Exception ex)
+                {
+                    WriteEngineLog($"kill leftover vpn5g.exe failed: {ex.Message}");
+                }
+                finally { p.Dispose(); }
+            }
+            for (var i = 0; i < 20; i++)
+            {
+                await Task.Delay(500).ConfigureAwait(false);
+                if (Process.GetProcessesByName("vpn5g").Length == 0) return;
+            }
+            WriteEngineLog("leftover vpn5g.exe still present after kill — starting bundled engine anyway");
+        }
+        catch (Exception ex)
+        {
+            WriteEngineLog($"KillNonAnsweringEngineAsync failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
     /// 1.1.51: single-flight guard for the engine start. Two concurrent
     /// StartEngineAsync runs are NOT harmless: the second one can ADOPT
     /// the engine the first one just started (setting _engineOwned =
@@ -450,6 +508,12 @@ public partial class MainWindow : Window
             await ReplaceStaleEngineAsync().ConfigureAwait(false);
         }
 
+        // 1.1.52: nothing answers — but a leftover vpn5g.exe may still
+        // hold the single-instance mutex while its HTTP server is dead
+        // (see KillNonAnsweringEngineAsync). Without this kill the two
+        // attempts below exit at once on the guard every single time.
+        await KillNonAnsweringEngineAsync().ConfigureAwait(false);
+
         // Start the bundled engine (up to 2 attempts: our process can
         // exit at once when the single-instance guard finds an engine
         // we have not killed yet).
@@ -473,7 +537,13 @@ public partial class MainWindow : Window
         {
             // Diagnostics FIRST: in 1.1.50 the upload sat after the
             // cross-thread Visibility set that threw, so it never ran.
-            _ = UploadDiagnosticsAsync("engine_unreachable");
+            // 1.1.52: AWAIT it. Fire-and-forget dies with the process
+            // when the user closes the app seconds after the failure,
+            // which is why 1.1.51 produced zero diagnostics rows from
+            // Aref's PC even though the upload code ran. The POST times
+            // out after ~6 s, so this cannot stall startup for long.
+            WriteEngineLog("engine not ready after start attempts — uploading diagnostics");
+            await UploadDiagnosticsAsync("engine_unreachable").ConfigureAwait(false);
             ShowEngineError("برنامه پاسخ نمی‌دهد.");
             return;
         }
@@ -488,7 +558,7 @@ public partial class MainWindow : Window
             // diagnostics, show the error bar — and leave _engineReady
             // false so the poll loop retries the engine every 10 s.
             WriteEngineLog($"engine start failed: {ex.GetType().Name}: {ex.Message}");
-            _ = UploadDiagnosticsAsync("engine_unreachable");
+            await UploadDiagnosticsAsync("engine_unreachable").ConfigureAwait(false);
             ShowEngineError("برنامه پاسخ نمی‌دهد.");
         }
     }
@@ -561,10 +631,16 @@ public partial class MainWindow : Window
                 };
             }
         }
-        catch
+        catch (Exception ex)
         {
-            _ = UploadDiagnosticsAsync("engine_unreachable");
-            ShowEngineError("شروع برنامه ممکن نشد.");
+            // 1.1.52: a launch failure is usually the engine binary being
+            // blocked (antivirus/Defender quarantining the unsigned
+            // vpn5g.exe) or removed — surface the real reason instead of
+            // a bare "could not start", and carry it into diagnostics
+            // (the exception text lands in the log tail of the row).
+            WriteEngineLog($"engine launch failed: {ex.GetType().Name}: {ex.Message}");
+            _ = UploadDiagnosticsAsync("engine_launch_failed");
+            ShowEngineError("موتور شروع نشد — ممکن است آنتی‌ویروس فایل vpn5g.exe را مسدود کرده باشد.");
             return false;
         }
 
@@ -574,6 +650,7 @@ public partial class MainWindow : Window
         {
             if (_engineProcess?.HasExited == true)
             {
+                var exitCode = _engineProcess.ExitCode;
                 // The engine's own single-instance guard may have exited
                 // because another copy is already running — re-check once.
                 var running = await _api.GetConfigAsync().ConfigureAwait(false);
@@ -590,16 +667,21 @@ public partial class MainWindow : Window
                     WriteEngineLog($"our engine exited: stale engine (version {running.Version ?? "?"}) holds the port");
                     return false;
                 }
+                // 1.1.52: the exit code is the concrete clue (1 = the
+                // engine itself refused to start, e.g. port bind failed;
+                // a blocked binary usually fails earlier, at Process.Start).
+                WriteEngineLog($"engine exited early (code {exitCode}) before answering the local API");
                 _ = UploadDiagnosticsAsync("engine_unreachable");
-                ShowEngineError("برنامه زودتر از موعد بسته شد.");
+                ShowEngineError($"موتور زود بسته شد (کد خروج {exitCode}).");
                 return false;
             }
             var cfg = await _api.GetConfigAsync().ConfigureAwait(false);
             if (cfg is not null) return true;
             await Task.Delay(500).ConfigureAwait(false);
         }
+        WriteEngineLog("engine started but never answered the local API within 30 s");
         _ = UploadDiagnosticsAsync("engine_unreachable");
-        ShowEngineError("برنامه پاسخ نمی‌دهد.");
+        ShowEngineError("موتور شروع شد ولی پاسخ نداد.");
         return false;
     }
 
@@ -627,6 +709,10 @@ public partial class MainWindow : Window
             Dispatcher.Invoke(() =>
             {
                 EngineErrorBar.Visibility = Visibility.Visible;
+                // 1.1.52: the bar itself shows the concrete reason
+                // (missing / blocked / exited / no answer) instead of
+                // always repeating the generic line.
+                EngineErrorText.Text = message;
                 StatusBarText.Text = message;
             });
         }
@@ -671,10 +757,27 @@ public partial class MainWindow : Window
     /// </summary>
     private async Task UploadDiagnosticsAsync(string reason)
     {
-        if (_diagnosticsUploaded) return;
-        _diagnosticsUploaded = true;
+        // 1.1.52: the flag used to be set BEFORE the attempt, so a single
+        // failed POST (network blip, or the process exiting mid-upload)
+        // silenced diagnostics for the whole run. The flag is now set only
+        // on success, and a concurrent second call skips while one is in
+        // flight instead of writing a duplicate row. The poll loop retries
+        // the engine start every 10 s, so a failed upload is re-attempted
+        // on the next failure instead of being lost forever.
+        lock (_engineStartLock)
+        {
+            if (_diagnosticsUploaded || _diagnosticsUploadInFlight) return;
+            _diagnosticsUploadInFlight = true;
+        }
         try
         {
+            // 1.1.52: save FIRST, before any await — if the process dies
+            // in the lines below (or the user closes the app seconds
+            // after the failure), the row still exists on disk for the
+            // next launch to re-send. A fire-and-forget call runs this
+            // synchronous prefix immediately, before its first await.
+            SavePendingDiagnostics(ApiClient.BuildDiagnosticsJson(reason, AppVersion, null, null,
+                _servers.Count, 0, 0, null, ReadEngineLogTail()));
             string? engineVersion = null;
             string? deviceId = null;
             int fetched = 0, published = 0;
@@ -694,11 +797,63 @@ public partial class MainWindow : Window
                 deviceId = device?.DeviceId;
             }
             catch { /* Engine unreachable — that IS the diagnostic. */ }
-            var ok = await _api.UploadDiagnosticsAsync(reason, AppVersion, engineVersion, deviceId,
-                _servers.Count, fetched, published, refreshError, ReadEngineLogTail()).ConfigureAwait(false);
+            var json = ApiClient.BuildDiagnosticsJson(reason, AppVersion, engineVersion, deviceId,
+                _servers.Count, fetched, published, refreshError, ReadEngineLogTail());
+            SavePendingDiagnostics(json);
+            var ok = await _api.UploadDiagnosticsJsonAsync(json).ConfigureAwait(false);
+            if (ok)
+            {
+                DeletePendingDiagnostics();
+                lock (_engineStartLock) { _diagnosticsUploaded = true; }
+            }
             WriteEngineLog(ok
                 ? $"diagnostics uploaded ({reason})"
-                : $"diagnostics upload failed ({reason}) — table/policy may not exist yet, see supabase-diagnostics.sql");
+                : $"diagnostics upload failed ({reason}) — saved to pending file, will retry on the next engine failure or launch");
+        }
+        catch { /* Best-effort only. */ }
+        finally
+        {
+            lock (_engineStartLock) { _diagnosticsUploadInFlight = false; }
+        }
+    }
+
+    private string PendingDiagnosticsPath =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), LocalAppFolder, "pending-diagnostics.json");
+
+    /// <summary>Synchronously save a diagnostics payload so it survives a process exit. Best-effort.</summary>
+    private void SavePendingDiagnostics(string json)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(PendingDiagnosticsPath)!);
+            File.WriteAllText(PendingDiagnosticsPath, json);
+        }
+        catch { /* Best-effort only. */ }
+    }
+
+    private void DeletePendingDiagnostics()
+    {
+        try { if (File.Exists(PendingDiagnosticsPath)) File.Delete(PendingDiagnosticsPath); } catch { }
+    }
+
+    /// <summary>
+    /// 1.1.52: re-send a diagnostics row a previous run saved but never
+    /// uploaded (app closed within seconds of the failure). Fire-and-forget
+    /// is safe here: the file stays until a POST succeeds, so a killed
+    /// flush just retries on the next launch.
+    /// </summary>
+    private async Task FlushPendingDiagnosticsAsync()
+    {
+        try
+        {
+            if (!File.Exists(PendingDiagnosticsPath)) return;
+            var json = await File.ReadAllTextAsync(PendingDiagnosticsPath).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(json)) { DeletePendingDiagnostics(); return; }
+            if (await _api.UploadDiagnosticsJsonAsync(json).ConfigureAwait(false))
+            {
+                DeletePendingDiagnostics();
+                WriteEngineLog("pending diagnostics from previous run uploaded");
+            }
         }
         catch { /* Best-effort only. */ }
     }

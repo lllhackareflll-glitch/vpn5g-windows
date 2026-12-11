@@ -41,7 +41,7 @@
 ;
 ; This file must stay UTF-8 with BOM so the Persian text survives.
 
-#define AppVersion "1.1.51"
+#define AppVersion "1.1.52"
 #define AppName "TAHA VPN 5G"
 #define ExtensionID "piknplkcmlhcmpngpjobbcflldoeailb"
 
@@ -81,6 +81,13 @@ SolidCompression=yes
 ; uninstaller, so with AppMutex the uninstaller aborts before
 ; [UninstallRun] can quit the app, and vpn5g.exe stays alive. The
 ; single-instance guard itself lives in the app (named mutex).
+; A refused setup writes NOTHING — no uninstall key, no Control Panel
+; entry — which is half of the 1.1.51 report ("setup ran, app never
+; appeared in Programs"): an invisible orphaned vpn5g.exe from 1.1.50
+; held this mutex. The low-disk abort (InitializeSetup) is the same:
+; no registration because setup never reached the install step. The
+; portable ZIP (1.1.52) kills non-answering orphans on launch, so
+; running it once unblocks the installer.
 SetupMutex=TAHA VPN 5G Single Instance
 VersionInfoVersion={#AppVersion}
 VersionInfoDescription=TAHA VPN 5G — نصب‌کننده ویندوز
@@ -239,6 +246,51 @@ var
 function IsPersian(): Boolean;
 begin
   Result := ActiveLanguage() = 'fa';
+end;
+
+{ 1.1.52: fail LOUDLY on low disk instead of dying silently. Inno's own
+  space check aborts setup before anything is installed — including the
+  uninstall registry key — so a nearly-full drive leaves NO Control Panel
+  entry and the user only sees "no servers / app not in Programs" (the
+  1.1.51 report: setup ran, nothing registered). This pre-check names
+  the drive, the megabytes needed (600 MB: ~200 MB installed + ~170 MB
+  single-file extraction at first run + setup temp) and the megabytes
+  actually free. In silent mode there is nobody to read a dialog, so
+  abort without one (non-zero exit code). }
+function InitializeSetup(): Boolean;
+var
+  FreeSpace, TotalSpace: Int64;
+  Drive: String;
+  FreeMB: Int64;
+begin
+  Result := True;
+  Drive := ExpandConstant('{sd}');
+  { 1.1.52: GetSpaceOnDisk64 (not GetSpaceOnDisk) — the 64-bit variant
+    takes (Path, var Free, Total: Int64) and returns BYTES; the older
+    GetSpaceOnDisk takes an extra InMegabytes flag and Cardinal outs.
+    Inno's Pascal Script has no Integer64 type (ISCC: "Unknown type
+    'Integer64'"). }
+  if GetSpaceOnDisk64(Drive, FreeSpace, TotalSpace) then
+  begin
+    FreeMB := FreeSpace div (1024 * 1024);
+    if FreeMB < 600 then
+    begin
+      if not WizardSilent() then
+      begin
+        if IsPersian() then
+          MsgBox('فضای خالی دیسک کافی نیست.' + #13#10 +
+            'برای نصب TAHA VPN 5G حداقل ۶۰۰ مگابایت فضای خالی روی درایو ' + Drive + ' لازم است؛ فعلاً ' + IntToStr(FreeMB) + ' مگابایت خالی است.' + #13#10 +
+            'لطفاً مقداری فضا آزاد کنید و دوباره نصب کنید.',
+            mbError, MB_OK)
+        else
+          MsgBox('Not enough free disk space.' + #13#10 +
+            'Installing TAHA VPN 5G needs at least 600 MB free on drive ' + Drive + '; only ' + IntToStr(FreeMB) + ' MB is free right now.' + #13#10 +
+            'Please free some space and run setup again.',
+            mbError, MB_OK);
+      end;
+      Result := False;
+    end;
+  end;
 end;
 
 { Open a URL in the system browser. }

@@ -86,7 +86,7 @@
         </TextBlock>
       </StackPanel>
       <Button x:Name="BellButton" Grid.Column="1" Content="🔔" FontSize="16" Style="{StaticResource NeuGhostButtonStyle}" Click="BellButton_Click" ToolTip="اعلان‌ها"/>
-      <TextBlock x:Name="VersionText" Grid.Column="2" Text="v1.1.51" FontSize="12" Foreground="{StaticResource NeuMutedBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+      <TextBlock x:Name="VersionText" Grid.Column="2" Text="v1.1.52" FontSize="12" Foreground="{StaticResource NeuMutedBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
     </Grid>
 
     <!-- Announcement bar -->
@@ -126,7 +126,7 @@
     <Border x:Name="EngineErrorBar" Grid.Row="2" Style="{StaticResource NeuCardStyle}" Background="#3B1215"
             Margin="0,0,0,8" Visibility="Collapsed">
       <StackPanel Orientation="Horizontal">
-        <TextBlock Text="برنامه پاسخ نمی‌دهد." FontSize="13" Foreground="{StaticResource DangerBrush}" VerticalAlignment="Center"/>
+        <TextBlock x:Name="EngineErrorText" Text="برنامه پاسخ نمی‌دهد." FontSize="13" Foreground="{StaticResource DangerBrush}" VerticalAlignment="Center"/>
         <Button x:Name="EngineRetryButton" Content="تلاش دوباره" Style="{StaticResource NeuGhostButtonStyle}" Margin="8,0,0,0" Click="EngineRetryButton_Click"/>
       </StackPanel>
     </Border>

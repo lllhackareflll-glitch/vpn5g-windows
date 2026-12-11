@@ -6,9 +6,14 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>Vpn5gWpf</AssemblyName>
     <RootNamespace>Vpn5gWpf</RootNamespace>
-    <Version>1.1.51</Version>
-    <AssemblyVersion>1.1.51.0</AssemblyVersion>
-    <FileVersion>1.1.51.0</FileVersion>
+    <!-- 1.1.52: Version, AssemblyVersion and FileVersion MUST move
+         together. AppVersion reads AssemblyVersion; the engine reports
+         main.go appVersion; a mismatch makes the UI replace its own
+         fresh engine in a loop (CI run 48774776995: UI expected
+         v1.1.51 while the engine answered v1.1.52). -->
+    <Version>1.1.52</Version>
+    <AssemblyVersion>1.1.52.0</AssemblyVersion>
+    <FileVersion>1.1.52.0</FileVersion>
     <ApplicationIcon>..\..\icon.ico</ApplicationIcon>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

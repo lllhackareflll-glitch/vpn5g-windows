@@ -174,6 +174,14 @@ jobs:
           }
           $reg = Get-ItemProperty -Path "HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.taha97kh.vpn5g" -ErrorAction Stop
           Write-Host "NM host registered at: $($reg.'(default)')"
+          # 1.1.52: the app must be registered for uninstall — 1.1.51 never
+          # appeared in Control Panel / Settings > Apps on Aref's PC. The
+          # per-user installer writes HKCU ...\Uninstall\{AppId}_is1.
+          $uninsKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F3A2B1C-7D4E-4A9F-8C2D-1E5F6A7B8C9D}_is1"
+          if (-not (Test-Path $uninsKey)) { throw "Uninstall registry key missing after install: $uninsKey" }
+          $disp = (Get-ItemProperty -Path $uninsKey -ErrorAction Stop).DisplayName
+          Write-Host "Uninstall entry registered: $disp"
+          if ($disp -notmatch "TAHA VPN 5G") { throw "Uninstall DisplayName is wrong: $disp" }
           Write-Host "Silent install OK: files + NM host manifest + registry key present."
 
       - name: Run WPF app, check UI + NM host, then silent uninstall
@@ -187,7 +195,7 @@ jobs:
           $ui = Start-Process -FilePath (Join-Path $appDir "Vpn5gWpf.exe") -PassThru
           try {
             $ok = $false
-            for ($i = 0; $i -lt 30; $i++) {
+            for ($i = 0; $i -lt 60; $i++) {
               try {
                 $r = Invoke-WebRequest -Uri http://127.0.0.1:17890 -UseBasicParsing -TimeoutSec 2
                 if ($r.StatusCode -eq 200) { $ok = $true; break }
@@ -234,9 +242,33 @@ jobs:
             $in.Close()
             if (-not $nm.WaitForExit(5000)) { throw "nmhost did not exit after stdin closed" }
             Write-Host "NM host ping OK."
+            # 1.1.52 COLD-LAUNCH GATE: the engine answering HTTP 200 is NOT
+            # a pass — 1.1.51 went green in CI while the app showed zero
+            # servers on Aref's PC (the UI's first engine start fails and
+            # only the 10 s poll retry heals it). The list must actually
+            # appear, from the bundled snapshot / live fetch, within 180 s.
+            $serversOk = $false
+            for ($i = 0; $i -lt 36; $i++) {
+              try {
+                $sv = Invoke-RestMethod -Uri http://127.0.0.1:17890/api/servers -TimeoutSec 5
+                $n = 0
+                if ($null -ne $sv.count) { $n = [int]$sv.count }
+                Write-Host "servers count: $n (refreshing=$($sv.refreshing), fetch-error='$($sv.refresh.error)')"
+                if ($n -gt 0) { $serversOk = $true; break }
+              } catch { Write-Host "servers poll failed: $($_.Exception.Message)" }
+              Start-Sleep -Seconds 5
+            }
+            if (-not $serversOk) {
+              $engineLog = Join-Path $env:LOCALAPPDATA "TAHA VPN 5G\engine.log"
+              if (Test-Path $engineLog) { Write-Host "--- engine.log (last 80 lines) ---"; Get-Content $engineLog -Tail 80 | Write-Host }
+              throw "COLD-LAUNCH GATE FAILED: /api/servers stayed at 0 servers for 180 s"
+            }
+            Write-Host "Cold-launch gate passed: servers are listed."
           } finally {
             $crashLog = Join-Path $env:LOCALAPPDATA "TAHA VPN 5G\wpf-crash.log"
             if (Test-Path $crashLog) { Write-Host "--- wpf-crash.log ---"; Get-Content $crashLog -Raw | Write-Host }
+            $engineLog = Join-Path $env:LOCALAPPDATA "TAHA VPN 5G\engine.log"
+            if (Test-Path $engineLog) { Write-Host "--- engine.log (last 60 lines) ---"; Get-Content $engineLog -Tail 60 | Write-Host }
             try {
               $evts = Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='.NET Runtime'; StartTime=(Get-Date).AddMinutes(-10)} -ErrorAction Stop
               $evts | ForEach-Object { Write-Host "--- .NET Runtime event ---"; Write-Host $_.Message }
@@ -256,6 +288,8 @@ jobs:
             if (Get-Process vpn5g -ErrorAction SilentlyContinue) { throw "vpn5g.exe still running after uninstall" }
             if (Test-Path $appDir) { throw "install dir still present after uninstall" }
             if (Test-Path "HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.taha97kh.vpn5g") { throw "NM host registry key still present after uninstall" }
+            $uninsKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F3A2B1C-7D4E-4A9F-8C2D-1E5F6A7B8C9D}_is1"
+            if (Test-Path $uninsKey) { throw "Uninstall registry key still present after uninstall" }
             Write-Host "Silent uninstall OK: app stopped, files + registry key removed."
           }
 
@@ -289,6 +323,28 @@ jobs:
             # The helper API the Chrome extension uses must answer too.
             $s = Invoke-WebRequest -Uri http://127.0.0.1:17890/api/stats -UseBasicParsing -TimeoutSec 5
             if ($s.StatusCode -ne 200) { throw "/api/stats did not answer HTTP 200" }
+            # 1.1.52 COLD-LAUNCH GATE: the engine answering HTTP 200 is NOT
+            # a pass — 1.1.51 went green in CI while the app showed zero
+            # servers on Aref's PC (the UI's first engine start fails and
+            # only the 10 s poll retry heals it). The list must actually
+            # appear, from the bundled snapshot / live fetch, within 180 s.
+            $serversOk = $false
+            for ($i = 0; $i -lt 36; $i++) {
+              try {
+                $sv = Invoke-RestMethod -Uri http://127.0.0.1:17890/api/servers -TimeoutSec 5
+                $n = 0
+                if ($null -ne $sv.count) { $n = [int]$sv.count }
+                Write-Host "servers count: $n (refreshing=$($sv.refreshing), fetch-error='$($sv.refresh.error)')"
+                if ($n -gt 0) { $serversOk = $true; break }
+              } catch { Write-Host "servers poll failed: $($_.Exception.Message)" }
+              Start-Sleep -Seconds 5
+            }
+            if (-not $serversOk) {
+              $engineLog = Join-Path $env:LOCALAPPDATA "TAHA VPN 5G\engine.log"
+              if (Test-Path $engineLog) { Write-Host "--- engine.log (last 80 lines) ---"; Get-Content $engineLog -Tail 80 | Write-Host }
+              throw "COLD-LAUNCH GATE FAILED: /api/servers stayed at 0 servers for 180 s"
+            }
+            Write-Host "Cold-launch gate passed: servers are listed."
             Write-Host "Smoke test passed: UI + /api/stats reachable, process running."
           } finally {
             if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
@@ -298,10 +354,15 @@ jobs:
         shell: pwsh
         run: |
           if (-not (Test-Path ".\app\Vpn5gWpf.exe")) { throw "Vpn5gWpf.exe missing from VPN5G-Windows.zip" }
+          # Cold launch: no cached server list — the gate must pass from the
+          # bundled snapshot / live fetch alone, like a first install. (The
+          # engine-direct step above may have written a cache.)
+          $cacheDir = Join-Path $env:LOCALAPPDATA "TAHA VPN 5G"
+          if (Test-Path $cacheDir) { Remove-Item $cacheDir -Recurse -Force }
           $ui = Start-Process -FilePath ".\app\Vpn5gWpf.exe" -PassThru
           try {
             $ok = $false
-            for ($i = 0; $i -lt 30; $i++) {
+            for ($i = 0; $i -lt 60; $i++) {
               try {
                 $r = Invoke-WebRequest -Uri http://127.0.0.1:17890 -UseBasicParsing -TimeoutSec 2
                 if ($r.StatusCode -eq 200) { $ok = $true; break }
@@ -314,10 +375,34 @@ jobs:
             if (-not (Get-Process vpn5g -ErrorAction SilentlyContinue)) { throw "vpn5g.exe is not running as the WPF app's child" }
             $s = Invoke-WebRequest -Uri http://127.0.0.1:17890/api/stats -UseBasicParsing -TimeoutSec 5
             if ($s.StatusCode -ne 200) { throw "/api/stats did not answer HTTP 200" }
+            # 1.1.52 COLD-LAUNCH GATE: the engine answering HTTP 200 is NOT
+            # a pass — 1.1.51 went green in CI while the app showed zero
+            # servers on Aref's PC (the UI's first engine start fails and
+            # only the 10 s poll retry heals it). The list must actually
+            # appear, from the bundled snapshot / live fetch, within 180 s.
+            $serversOk = $false
+            for ($i = 0; $i -lt 36; $i++) {
+              try {
+                $sv = Invoke-RestMethod -Uri http://127.0.0.1:17890/api/servers -TimeoutSec 5
+                $n = 0
+                if ($null -ne $sv.count) { $n = [int]$sv.count }
+                Write-Host "servers count: $n (refreshing=$($sv.refreshing), fetch-error='$($sv.refresh.error)')"
+                if ($n -gt 0) { $serversOk = $true; break }
+              } catch { Write-Host "servers poll failed: $($_.Exception.Message)" }
+              Start-Sleep -Seconds 5
+            }
+            if (-not $serversOk) {
+              $engineLog = Join-Path $env:LOCALAPPDATA "TAHA VPN 5G\engine.log"
+              if (Test-Path $engineLog) { Write-Host "--- engine.log (last 80 lines) ---"; Get-Content $engineLog -Tail 80 | Write-Host }
+              throw "COLD-LAUNCH GATE FAILED: /api/servers stayed at 0 servers for 180 s"
+            }
+            Write-Host "Cold-launch gate passed: servers are listed."
             Write-Host "WPF smoke test passed: UI + /api/stats reachable, both processes running."
           } finally {
             $crashLog = Join-Path $env:LOCALAPPDATA "TAHA VPN 5G\wpf-crash.log"
             if (Test-Path $crashLog) { Write-Host "--- wpf-crash.log ---"; Get-Content $crashLog -Raw | Write-Host }
+            $engineLog = Join-Path $env:LOCALAPPDATA "TAHA VPN 5G\engine.log"
+            if (Test-Path $engineLog) { Write-Host "--- engine.log (last 60 lines) ---"; Get-Content $engineLog -Tail 60 | Write-Host }
             try {
               $evts = Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='.NET Runtime'; StartTime=(Get-Date).AddMinutes(-10)} -ErrorAction Stop
               $evts | ForEach-Object { Write-Host "--- .NET Runtime event ---"; Write-Host $_.Message }
