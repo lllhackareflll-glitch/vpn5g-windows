@@ -1,32 +1,43 @@
 ﻿; TAHA VPN 5G — Windows installer (Inno Setup 6, Persian + English).
 ;
 ; Built by CI (see .github/workflows/build-windows.yml, job "installer"):
-;   1. the "build" job produces VPN5G-Windows.zip (vpn5g.exe +
+;   1. the "build" job produces VPN5G-Windows-x64.zip and
+;      VPN5G-Windows-x86.zip (vpn5g.exe + vpn5g-watchdog.exe +
 ;      Vpn5gWpf.exe + README-FA.md);
-;   2. the "dotnet" job builds the native WPF app (Vpn5gWpf.exe,
-;      self-contained single-file, no .NET runtime needed on the PC);
-;   3. the "installer" job builds nmhost.exe and stages everything under
-;      installer/staging/;
-;   4. ISCC compiles this script into "TAHA VPN 5G Setup.exe".
+;   2. the "dotnet" job publishes the WPF app self-contained (NOT
+;      single-file since 1.1.53) for win-x64 and win-x86;
+;   3. the "installer" job builds nmhost.exe for both arches and stages
+;      everything under installer/staging-x64/ and staging-x86/;
+;   4. ISCC compiles this script TWICE, once per arch:
+;      ISCC /DArch=x64 installer\taha-vpn5g.iss
+;      ISCC /DArch=x86 installer\taha-vpn5g.iss
+;      producing TAHA.VPN.5G.Setup.x64.exe and .x86.exe.
 ;
-; v1.1.46: WPF crash fix — PollOnceAsync UI touches now go through
-; Dispatcher.Invoke; DispatcherUnhandledException is marked handled so
-; one UI-thread error can never kill the app again.
+; v1.1.53: Eon-style real installed program — admin install
+; (PrivilegesRequired=admin, like every other desktop VPN: the
+; installer must be able to place files in Program Files and register
+; the watchdog autostart), watchdog-supervised engine (a dedicated
+; vpn5g-watchdog.exe started at login via an HKCU Run key, NOT a child
+; of the UI — it survives the UI closing or crashing and restarts a
+; dead engine), bundled server list embedded in the UI, fully async
+; engine start, and BOTH x64 and x86 builds. Full TUN via Wintun is
+; NOT in 1.1.53 (needs a signed driver + EV certificate); the tunnel
+; is still the system proxy, owned by the engine under the watchdog.
+; See ~/workspace/vpn5g-1.1.53-analysis.md.
 ;
-; v1.1.45: Android parity — liveness watchdog + standby failover +
-; startup gift ad + 30-minute reconnect ad. (Renumbered from 2.3.0
-; to match the Android 1.1.x series in v1.1.44; Android is at 1.1.43.) The UI is the native .NET WPF app (Vpn5gWpf.exe) — no WebView2,
-; no browser, nothing extra to install. The old C++ launcher
-; (launcher/vpn5g-ui.cpp) stays in the repo for history but is NOT
-; shipped anymore. The Go engine (vpn5g.exe) is unchanged
-; and is started by the WPF app as a child process.
+; v1.1.52: 600 MB free-space pre-check, per-user install, SetupMutex.
+; v1.1.51: orphaned 1.1.50 engine held the SetupMutex and the install
+; wrote NOTHING (no uninstall key, no Control Panel entry).
 ;
-; Install is per-user (PrivilegesRequired=lowest, no admin / no UAC):
-; files go to %LOCALAPPDATA%\Programs\TAHA VPN 5G, shortcuts to the
-; per-user Desktop + Start Menu, and the Chrome Native Messaging host is
-; registered under HKCU. The uninstaller quits the running app first
-; (POST /api/quit, then taskkill as a fallback) so no tunnel is left
-; behind, and removes the Native Messaging registration.
+; Install is admin (PrivilegesRequired=admin): files go to
+; {autopf}\TAHA VPN 5G (Program Files, or Program Files (x86) for the
+; 32-bit build), shortcuts to the per-user Desktop + Start Menu, the
+; Chrome Native Messaging host is registered under HKCU, and the
+; watchdog autostart goes to HKCU ...\Run. The uninstaller quits the
+; running app first (POST /api/quit, then taskkill watchdog FIRST,
+; then engine, then UI — killing the engine while the watchdog lives
+; would make the watchdog restart it) and removes the Native
+; Messaging registration and the Run key.
 ;
 ; Wizard page order: language selection dialog (startup) -> Welcome ->
 ; Guide page (read-only guide + must-tick checkbox) -> Install location
@@ -41,9 +52,12 @@
 ;
 ; This file must stay UTF-8 with BOM so the Persian text survives.
 
-#define AppVersion "1.1.52"
+#define AppVersion "1.1.53"
 #define AppName "TAHA VPN 5G"
 #define ExtensionID "piknplkcmlhcmpngpjobbcflldoeailb"
+#ifndef Arch
+  #define Arch "x64"
+#endif
 
 [Setup]
 AppId={{8F3A2B1C-7D4E-4A9F-8C2D-1E5F6A7B8C9D}
@@ -56,17 +70,28 @@ AppSupportURL=https://t.me/VPN5G_IRBot?start=support
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
-PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
+; 1.1.53: admin install, like every other desktop VPN (Eon and the
+; rest ask for admin because a VPN installs system-level plumbing).
+; Program Files (not %LOCALAPPDATA%) + the watchdog Run key + a
+; machine-wide uninstall entry in Control Panel / Settings > Apps.
+PrivilegesRequired=admin
+#if Arch == "x64"
 ArchitecturesAllowed=x64
-; 64-bit mode: the app is amd64-only, and it makes {sys} the real
+; 64-bit mode: the app is amd64, and it makes {sys} the real
 ; System32 (where curl.exe lives — under WoW64 redirection a 32-bit
 ; setup would see SysWOW64, which has no curl.exe, and the graceful
 ; quit in [UninstallRun] would never run).
 ArchitecturesInstallIn64BitMode=x64
+#else
+ArchitecturesAllowed=x86 x64
+; 32-bit build: no 64-bit mode — {autopf} is Program Files (x86) on
+; 64-bit Windows, Program Files on 32-bit Windows. {sys} is SysWOW64
+; on 64-bit Windows, which DOES have curl.exe and taskkill.exe, so
+; [UninstallRun] still works.
+#endif
 MinVersion=10.0
 OutputDir=output
-OutputBaseFilename=TAHA VPN 5G Setup
+OutputBaseFilename=TAHA.VPN.5G.Setup.{#Arch}
 SetupIconFile=..\icon.ico
 UninstallDisplayIcon={app}\Vpn5gWpf.exe
 WizardStyle=modern
@@ -84,10 +109,13 @@ SolidCompression=yes
 ; A refused setup writes NOTHING — no uninstall key, no Control Panel
 ; entry — which is half of the 1.1.51 report ("setup ran, app never
 ; appeared in Programs"): an invisible orphaned vpn5g.exe from 1.1.50
-; held this mutex. The low-disk abort (InitializeSetup) is the same:
-; no registration because setup never reached the install step. The
-; portable ZIP (1.1.52) kills non-answering orphans on launch, so
-; running it once unblocks the installer.
+; held this mutex. 1.1.53: a dead engine can no longer hold it — the
+; watchdog owns the engine and restarts it, and the UI reaps windowless
+; zombies — so a refusal now means a genuinely running app. The low-disk
+; abort (InitializeSetup) is the same: no registration because setup
+; never reached the install step. The portable ZIP (1.1.52) kills
+; non-answering orphans on launch, so running it once unblocks the
+; installer.
 SetupMutex=TAHA VPN 5G Single Instance
 VersionInfoVersion={#AppVersion}
 VersionInfoDescription=TAHA VPN 5G — نصب‌کننده ویندوز
@@ -130,8 +158,8 @@ fa.FinishedLabel=نصب [name] روی رایانه‌ی شما کامل شد.%n%
 en.FinishedLabel=Setup has finished installing [name] on your computer.%n%nChannel: @VPNCRACKNET — Bot: @VPN5G_IRBot%nMade by: Aref Kh%n%nTo start, click the app icon on the Desktop or in the Start Menu; the app opens in its own window.
 fa.SelectDirTitle=انتخاب محل نصب
 en.SelectDirTitle=Select Destination Location
-fa.SelectDirLabel3=برنامه‌ی [name] در پوشه‌ی زیر نصب می‌شود؛ نصب فقط برای همین کاربر است و نیازی به دسترسی مدیر (ادمین) ندارد.%n%nبرای ادامه «بعدی» را بزنید؛ برای انتخاب پوشه‌ای دیگر «مرور» را بزنید.
-en.SelectDirLabel3=Setup will install [name] into the following folder. The install is per-user only and needs no administrator rights.%n%nTo continue, click Next. If you would like to select a different folder, click Browse.
+fa.SelectDirLabel3=برنامه‌ی [name] در پوشه‌ی زیر نصب می‌شود؛ نصب به دسترسی مدیر (ادمین) نیاز دارد، مثل همه‌ی فیلترشکن‌های کامپیوتری.%n%nبرای ادامه «بعدی» را بزنید؛ برای انتخاب پوشه‌ای دیگر «مرور» را بزنید.
+en.SelectDirLabel3=Setup will install [name] into the following folder. The install needs administrator rights, like every desktop VPN.%n%nTo continue, click Next. If you would like to select a different folder, click Browse.
 fa.SelectDirBrowseLabel=برای ادامه «بعدی» را بزنید. برای انتخاب پوشه‌ای دیگر «مرور» را بزنید.
 en.SelectDirBrowseLabel=To continue, click Next. If you would like to select a different folder, click Browse.
 fa.DiskSpaceMBLabel=حداقل [mb] مگابایت فضای خالی لازم است.
@@ -176,17 +204,19 @@ fa.GuideCheck=راهنما را خواندم و متوجه شدم
 en.GuideCheck=I have read and understood the guide
 fa.GuideCheckFirst=اول تیک «راهنما را خواندم و متوجه شدم» را بزنید.
 en.GuideCheckFirst=Please tick “I have read and understood the guide” first.
-fa.GuideText=راهنمای نصب و شروع — TAHA VPN 5G%n%n۱) بعد از نصب، برنامه را از میانبر دسکتاپ یا منوی شروع باز کنید.%n%n۲) در اولین اجرا صبر کنید تا لیست سرورها کامل دانلود و بروز شود؛ این کار ممکن است یک تا دو دقیقه طول بکشد. در این مدت برنامه را نبندید.%n%n۳) از تب «سرورها» یک سرور انتخاب کنید و دکمه‌ی اتصال را بزنید. اگر یک سرور وصل نشد، سرور دیگری را امتحان کنید.%n%n۴) برای خرید اشتراک یا پشتیبانی، به ربات تلگرام @VPN5G_IRBot مراجعه کنید؛ اخبار و اطلاعیه‌ها در کانال @VPNCRACKNET منتشر می‌شود.%n%n۵) تونل تا زمانی که برنامه باز است برقرار می‌ماند. بستن پنجره برنامه را کامل می‌بندد و تونل قطع می‌شود؛ پس برای اینکه وصل بمانید پنجره را باز نگه دارید. از آیکون کنار ساعت ویندوز هم می‌توانید وصل/قطع کنید، پنجره را باز کنید یا خارج شوید.%n%n۶) چیزی اضافه لازم نیست نصب کنید: نه WebView2، نه مرورگر. این برنامه کاملاً مستقل است و همه‌چیز داخل خودش است.
-en.GuideText=Quick start guide — TAHA VPN 5G%n%n1) After installing, open the app from the Desktop shortcut or the Start Menu.%n%n2) On the first run, wait for the server list to finish downloading and updating — it can take one or two minutes. Do not close the app while it loads.%n%n3) Pick a server from the "Servers" tab and press Connect. If one server does not connect, try another.%n%n4) To buy a subscription or get support, use the Telegram bot @VPN5G_IRBot; news is posted on the channel @VPNCRACKNET.%n%n5) The tunnel stays up while the app is open. Closing the window quits the app and disconnects the tunnel, so keep the window open to stay connected. The tray icon next to the clock lets you connect/disconnect, open the window, or quit.%n%n6) Nothing extra needs installing: no WebView2, no browser. The app is fully self-contained.
+fa.GuideText=راهنمای نصب و شروع — TAHA VPN 5G%n%n۱) بعد از نصب، برنامه را از میانبر دسکتاپ یا منوی شروع باز کنید.%n%n۲) لیست سرورها از همان لحظه‌ی اول داخل برنامه است و بلافاصله نمایش داده می‌شود؛ بعد در پس‌زمینه بروز می‌شود. دیگر صفحه‌ی خالی نمی‌بینید.%n%n۳) از تب «سرورها» یک سرور انتخاب کنید و دکمه‌ی اتصال را بزنید. اگر یک سرور وصل نشد، سرور دیگری را امتحان کنید.%n%n۴) برای خرید اشتراک یا پشتیبانی، به ربات تلگرام @VPN5G_IRBot مراجعه کنید؛ اخبار و اطلاعیه‌ها در کانال @VPNCRACKNET منتشر می‌شود.%n%n۵) تونل تا زمانی که برنامه باز است برقرار می‌ماند. بستن پنجره برنامه را کامل می‌بندد و تونل قطع می‌شود؛ پس برای اینکه وصل بمانید پنجره را باز نگه دارید. از آیکون کنار ساعت ویندوز هم می‌توانید وصل/قطع کنید، پنجره را باز کنید یا خارج شوید.%n%n۶) چیزی اضافه لازم نیست نصب کنید: نه WebView2، نه مرورگر. این برنامه کاملاً مستقل است و همه‌چیز داخل خودش است.
+en.GuideText=Quick start guide — TAHA VPN 5G%n%n1) After installing, open the app from the Desktop shortcut or the Start Menu.%n%n2) The server list is built into the app and shows immediately on first launch, then refreshes in the background. You will never see an empty list.%n%n3) Pick a server from the "Servers" tab and press Connect. If one server does not connect, try another.%n%n4) To buy a subscription or get support, use the Telegram bot @VPN5G_IRBot; news is posted on the channel @VPNCRACKNET.%n%n5) The tunnel stays up while the app is open. Closing the window quits the app and disconnects the tunnel, so keep the window open to stay connected. The tray icon next to the clock lets you connect/disconnect, open the window, or quit.%n%n6) Nothing extra needs installing: no WebView2, no browser. The app is fully self-contained.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:DesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: checkedonce
 
 [Files]
-Source: "staging\vpn5g.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\Vpn5gWpf.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\nmhost.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\README-FA.md"; DestDir: "{app}"; Flags: ignoreversion
+; 1.1.53: per-arch staging dir (staging-x64 / staging-x86), set by the
+; /DArch define. Everything staged there ships: vpn5g.exe,
+; vpn5g-watchdog.exe (owns and restarts the engine), the whole WPF
+; publish directory (NOT single-file anymore — all DLLs + the .NET
+; runtime files), nmhost.exe, README-FA.md, icon.ico.
+Source: "staging-{#Arch}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; 1.1.50: the tray icon loads a loose icon.ico next to the exe
 ; (GetTrayIcon), so it must ship with the app — not just as the
 ; embedded assembly icon.
@@ -204,6 +234,11 @@ Name: "{autoprograms}\{#AppName}\حذف {#AppName}"; Filename: "{uninstallexe}"
 ; Chrome Native Messaging host registration (per-user). The value is the
 ; absolute path of the host manifest, written by the Pascal code below.
 Root: HKCU; Subkey: "Software\Google\Chrome\NativeMessagingHosts\com.taha97kh.vpn5g"; ValueType: string; ValueName: ""; ValueData: "{app}\com.taha97kh.vpn5g.json"; Flags: uninsdeletekey
+; 1.1.53: watchdog autostart at login — the supervisor that owns the
+; engine, independent of the UI. The UI also starts it if it is
+; missing, so a deleted Run value is not fatal; the uninstaller
+; removes it (uninsdeletevalue).
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "TAHA VPN 5G Watchdog"; ValueData: """{app}\vpn5g-watchdog.exe"""; Flags: uninsdeletevalue
 
 [Run]
 Filename: "{app}\Vpn5gWpf.exe"; Description: "اجرای {#AppName}"; Flags: nowait postinstall skipifsilent
@@ -213,16 +248,12 @@ Filename: "{app}\Vpn5gWpf.exe"; Description: "اجرای {#AppName}"; Flags: now
 ;    (loopback-only endpoint; fails silently when the app is not running).
 Filename: "{sys}\curl.exe"; Parameters: "-s -m 5 -X POST http://127.0.0.1:17890/api/quit"; Flags: runhidden skipifdoesntexist
 ; 2) Fallbacks: make sure no tunnel process survives the uninstall.
-;    1.1.51: /T kills the whole process tree — the engine is a child of
-;    the UI, so killing only Vpn5gWpf.exe used to leave an orphaned
-;    vpn5g.exe holding its files (and the port) behind, which made the
-;    uninstall fail on locked files. Note: the uninstaller itself never
-;    checks disk space — a "not enough space (1123 MB)" dialog can only
-;    come from re-running the SETUP exe (which checks free space before
-;    installing ~200 MB), not from unins000.exe. Removal must use the
-;    Start Menu "حذف" entry (unins000.exe), not the setup exe.
-Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM Vpn5gWpf.exe"; Flags: runhidden
+;    ORDER MATTERS in 1.1.53: kill the WATCHDOG first — killing the
+;    engine while the watchdog lives makes the watchdog restart it,
+;    which is exactly the old orphan loop. Then the engine, then the UI.
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM vpn5g-watchdog.exe"; Flags: runhidden
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM vpn5g.exe"; Flags: runhidden
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM Vpn5gWpf.exe"; Flags: runhidden
 
 [UninstallDelete]
 Type: files; Name: "{app}\com.taha97kh.vpn5g.json"
@@ -253,10 +284,12 @@ end;
   uninstall registry key — so a nearly-full drive leaves NO Control Panel
   entry and the user only sees "no servers / app not in Programs" (the
   1.1.51 report: setup ran, nothing registered). This pre-check names
-  the drive, the megabytes needed (600 MB: ~200 MB installed + ~170 MB
-  single-file extraction at first run + setup temp) and the megabytes
+  the drive, the megabytes needed (600 MB: ~250 MB installed + headroom
+  for the %TEMP% extraction of the setup itself) and the megabytes
   actually free. In silent mode there is nobody to read a dialog, so
-  abort without one (non-zero exit code). }
+  abort without one (non-zero exit code). 1.1.53: the WPF publish is no
+  longer single-file, so the old ~170 MB first-run extraction is gone —
+  the 600 MB bar is now generous headroom, kept unchanged. }
 function InitializeSetup(): Boolean;
 var
   FreeSpace, TotalSpace: Int64;

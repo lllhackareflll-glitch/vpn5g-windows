@@ -53,18 +53,86 @@ public partial class App : System.Windows.Application
         CultureInfo.DefaultThreadCurrentCulture = fa;
         CultureInfo.DefaultThreadCurrentUICulture = fa;
 
-        bool createdNew;
-        _mutex = new Mutex(initiallyOwned: true, name: MutexName, createdNew: out createdNew);
-        if (!createdNew)
+        // 1.1.53: single-instance with zombie reaping. A previous
+        // Vpn5gWpf.exe can be alive but windowless — hidden by BeginQuit
+        // and never actually exited (its Dispatcher.Invoke(Close) never
+        // ran because the UI thread was frozen). The old code then just
+        // exited: the user double-clicked and NOTHING happened, no
+        // window, no error — the "app does not come up at all" report.
+        // Acquire pattern: create unowned, then WaitOne(0). If the
+        // mutex is abandoned (previous owner died holding it), WaitOne
+        // throws AbandonedMutexException AND grants ownership — that is
+        // not an error, it is the proof the previous instance is dead.
+        _mutex = new Mutex(initiallyOwned: false, name: MutexName, createdNew: out var createdNew);
+        if (!TryAcquireSingleInstance())
         {
-            BringExistingToFront();
-            Shutdown();
-            return;
+            // Another live instance owns it. If that instance has no
+            // window it is a zombie: kill it and try once more.
+            if (ReapZombieInstance() && TryAcquireSingleInstance())
+            {
+                LogLine("Reaped a windowless zombie Vpn5gWpf.exe and took over the single-instance mutex.");
+            }
+            else
+            {
+                BringExistingToFront();
+                Shutdown();
+                return;
+            }
         }
 
         var main = new MainWindow();
         MainWindow = main;
         main.Show();
+    }
+
+    /// <summary>
+    /// Try to take the single-instance mutex right now. True when this
+    /// process owns it afterwards (including the abandoned case, where
+    /// WaitOne throws AbandonedMutexException but still grants it).
+    /// </summary>
+    private static bool TryAcquireSingleInstance()
+    {
+        if (_mutex is null) return false;
+        try
+        {
+            return _mutex.WaitOne(TimeSpan.Zero);
+        }
+        catch (AbandonedMutexException)
+        {
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Kill a previous Vpn5gWpf.exe that has no main window (a zombie:
+    /// hidden during quit, never exited). True when such a process was
+    /// found and killed; false when the other instance has a real window
+    /// (leave it alone) or no other instance exists.
+    /// </summary>
+    private static bool ReapZombieInstance()
+    {
+        try
+        {
+            var me = Process.GetCurrentProcess();
+            foreach (var p in Process.GetProcessesByName(me.ProcessName))
+            {
+                if (p.Id == me.Id) continue;
+                p.Refresh();
+                if (p.MainWindowHandle != IntPtr.Zero) { p.Dispose(); continue; }
+                if (p.HasExited) { p.Dispose(); continue; }
+                try
+                {
+                    LogLine($"Reaping windowless zombie Vpn5gWpf.exe (pid {p.Id}).");
+                    p.Kill();
+                    p.WaitForExit(3000);
+                }
+                catch { }
+                finally { p.Dispose(); }
+                return true;
+            }
+        }
+        catch { }
+        return false;
     }
 
     private static void BringExistingToFront()
@@ -101,6 +169,18 @@ public partial class App : System.Windows.Application
         catch { }
     }
 
+    private static void LogLine(string line)
+    {
+        try
+        {
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TAHA VPN 5G");
+            Directory.CreateDirectory(dir);
+            File.AppendAllText(Path.Combine(dir, "wpf-crash.log"),
+                $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {line}\n");
+        }
+        catch { }
+    }
+
     private static void LogCrash(Exception? ex, string source)
     {
         try
@@ -115,7 +195,9 @@ public partial class App : System.Windows.Application
 
     protected override void OnExit(ExitEventArgs e)
     {
-        _mutex?.ReleaseMutex();
+        // ReleaseMutex throws when this process never acquired the mutex
+        // (the second-instance Shutdown() path) — swallow it.
+        try { _mutex?.ReleaseMutex(); } catch { }
         _mutex?.Dispose();
         base.OnExit(e);
     }

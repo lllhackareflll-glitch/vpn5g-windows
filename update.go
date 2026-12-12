@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,9 +27,19 @@ import (
 
 const (
 	githubLatestReleaseURL = "https://api.github.com/repos/lllhackareflll-glitch/vpn5g-windows/releases/latest"
-	updateAssetName        = "VPN5G-Windows.zip"
 	updateCheckInterval    = 24 * time.Hour
 )
+
+// updateAssetName is the release asset this architecture installs.
+// 1.1.53 ships one zip per architecture (VPN5G-Windows-x64.zip /
+// VPN5G-Windows-x86.zip); the old single VPN5G-Windows.zip no longer
+// exists on the release, so a hardcoded name would 404 forever.
+func updateAssetName() string {
+	if runtime.GOARCH == "386" {
+		return "VPN5G-Windows-x86.zip"
+	}
+	return "VPN5G-Windows-x64.zip"
+}
 
 const (
 	updateIdle        = "idle"
@@ -105,7 +116,7 @@ func checkForUpdate(force bool) {
 	}
 	downloadURL := ""
 	for _, a := range rel.Assets {
-		if a.Name == updateAssetName {
+		if a.Name == updateAssetName() {
 			downloadURL = a.BrowserDownloadURL
 			break
 		}
@@ -187,7 +198,7 @@ func updateZipPath() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, updateAssetName), nil
+	return filepath.Join(dir, updateAssetName()), nil
 }
 
 // startDownload begins the release-zip download in the background.

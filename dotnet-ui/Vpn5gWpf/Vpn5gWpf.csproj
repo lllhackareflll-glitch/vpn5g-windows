@@ -6,14 +6,14 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>Vpn5gWpf</AssemblyName>
     <RootNamespace>Vpn5gWpf</RootNamespace>
-    <!-- 1.1.52: Version, AssemblyVersion and FileVersion MUST move
+    <!-- 1.1.53: Version, AssemblyVersion and FileVersion MUST move
          together. AppVersion reads AssemblyVersion; the engine reports
          main.go appVersion; a mismatch makes the UI replace its own
          fresh engine in a loop (CI run 48774776995: UI expected
          v1.1.51 while the engine answered v1.1.52). -->
-    <Version>1.1.52</Version>
-    <AssemblyVersion>1.1.52.0</AssemblyVersion>
-    <FileVersion>1.1.52.0</FileVersion>
+    <Version>1.1.53</Version>
+    <AssemblyVersion>1.1.53.0</AssemblyVersion>
+    <FileVersion>1.1.53.0</FileVersion>
     <ApplicationIcon>..\..\icon.ico</ApplicationIcon>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -23,5 +23,13 @@
   <ItemGroup>
     <Resource Include="..\..\icon.ico" Link="icon.ico" />
     <Resource Include="..\..\background.png" Link="background.png" />
+  </ItemGroup>
+  <!-- 1.1.53: the bundled server snapshot is embedded in the UI too, so
+       the first launch shows servers immediately even when the engine is
+       down (Eon-style baked-in list). The engine embeds the same file
+       (store.go); the UI copy is refreshed from the repo root at build
+       time, so the two never drift apart in a release. -->
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\bundled-servers.json" LogicalName="bundled-servers.json" />
   </ItemGroup>
 </Project>

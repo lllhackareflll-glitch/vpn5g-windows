@@ -50,6 +50,11 @@ jobs:
           if ($p.ExitCode -ne 0) { Write-Host "CONCLUSION: this runner session CANNOT host a WPF window (probe crashed) — the v2.3.0 smoke-test failure is environmental, not an app bug." } else { Write-Host "CONCLUSION: WPF windows WORK on this runner — the v2.3.0 smoke-test crash is in the app itself." }
 
   dotnet:
+    # 1.1.53: BOTH arches, self-contained, NOT single-file. The 162 MB
+    # single-file exe extracted ~170 MB to %TEMP% on EVERY launch before
+    # any app code ran (R3) — a nearly-full disk killed the app before
+    # it could even log. Non-single-file publishes the same bytes as
+    # loose DLLs next to a ~200 KB apphost exe.
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -59,20 +64,34 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      - name: Publish WPF app (self-contained single-file, win-x64)
-        run: dotnet publish dotnet-ui/Vpn5gWpf/Vpn5gWpf.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o wpf-out
+      - name: Publish WPF app (self-contained, win-x64, NOT single-file)
+        run: dotnet publish dotnet-ui/Vpn5gWpf/Vpn5gWpf.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=false -o wpf-out-x64
 
-      - name: Verify the single-file bundle (native DLLs must be inside the exe)
+      - name: Publish WPF app (self-contained, win-x86, NOT single-file)
+        run: dotnet publish dotnet-ui/Vpn5gWpf/Vpn5gWpf.csproj -c Release -r win-x86 --self-contained -p:PublishSingleFile=false -o wpf-out-x86
+
+      - name: Verify the publishes are NOT single-file
+        shell: pwsh
         run: |
-          Get-ChildItem wpf-out | Format-Table Name, Length
-          if (Test-Path wpf-out/wpfgfx_cor3.dll) { throw "wpfgfx_cor3.dll published as a separate file — IncludeNativeLibrariesForSelfExtract did not take effect" }
-          if (-not (Test-Path wpf-out/Vpn5gWpf.exe)) { throw "Vpn5gWpf.exe missing from wpf-out" }
+          foreach ($dir in @("wpf-out-x64", "wpf-out-x86")) {
+            if (-not (Test-Path "$dir/Vpn5gWpf.exe")) { throw "Vpn5gWpf.exe missing from $dir" }
+            if (-not (Test-Path "$dir/Vpn5gWpf.dll")) { throw "Vpn5gWpf.dll missing from $dir — the publish looks single-file (no loose DLLs)" }
+            $exeSize = (Get-Item "$dir/Vpn5gWpf.exe").Length
+            if ($exeSize -gt 1MB) { throw "Vpn5gWpf.exe in $dir is $([math]::Round($exeSize/1MB,1)) MB — a single-file bundle, not a ~200 KB apphost" }
+            Write-Host "$dir OK: apphost $([math]::Round($exeSize/1KB)) KB + loose DLLs."
+          }
 
-      - name: Upload WPF artifact
+      - name: Upload WPF artifact (x64)
         uses: actions/upload-artifact@v4
         with:
-          name: vpn5g-wpf
-          path: wpf-out/Vpn5gWpf.exe
+          name: vpn5g-wpf-x64
+          path: wpf-out-x64
+
+      - name: Upload WPF artifact (x86)
+        uses: actions/upload-artifact@v4
+        with:
+          name: vpn5g-wpf-x86
+          path: wpf-out-x86
 
   build:
     needs: dotnet
@@ -88,23 +107,54 @@ jobs:
       - name: Vet
         run: go vet ./...
 
-      - name: Build vpn5g.exe (windows/amd64, CGO off, no console window)
-        run: CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -H=windowsgui" -o vpn5g.exe .
+      - name: Build vpn5g.exe + watchdog (windows/amd64 and windows/386)
+        run: |
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -H=windowsgui -X main.appVersion=${{ github.ref_name }}" -o vpn5g-amd64.exe .
+          CGO_ENABLED=0 GOOS=windows GOARCH=386 go build -trimpath -ldflags "-s -w -H=windowsgui -X main.appVersion=${{ github.ref_name }}" -o vpn5g-386.exe .
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -H=windowsgui -X main.engineVersion=${{ github.ref_name }}" -o vpn5g-watchdog-amd64.exe ./cmd/watchdog
+          CGO_ENABLED=0 GOOS=windows GOARCH=386 go build -trimpath -ldflags "-s -w -H=windowsgui -X main.engineVersion=${{ github.ref_name }}" -o vpn5g-watchdog-386.exe ./cmd/watchdog
+          ls -la vpn5g-*.exe
 
-      - name: Download WPF artifact
+      - name: Download WPF artifacts
         uses: actions/download-artifact@v4
         with:
-          name: vpn5g-wpf
-          path: wpf-out
+          name: vpn5g-wpf-x64
+          path: wpf-out-x64
 
-      - name: Package VPN5G-Windows.zip
-        run: zip -j VPN5G-Windows.zip vpn5g.exe wpf-out/Vpn5gWpf.exe icon.ico README.md README-FA.md
+      - name: Download WPF artifacts (x86)
+        uses: actions/download-artifact@v4
+        with:
+          name: vpn5g-wpf-x86
+          path: wpf-out-x86
 
-      - name: Upload artifact
+      - name: Package VPN5G-Windows-x64.zip and VPN5G-Windows-x86.zip
+        run: |
+          mkdir -p staging-x64 staging-x86
+          cp vpn5g-amd64.exe staging-x64/vpn5g.exe
+          cp vpn5g-watchdog-amd64.exe staging-x64/vpn5g-watchdog.exe
+          cp -r wpf-out-x64/. staging-x64/
+          cp icon.ico README.md README-FA.md staging-x64/
+          cp vpn5g-386.exe staging-x86/vpn5g.exe
+          cp vpn5g-watchdog-386.exe staging-x86/vpn5g-watchdog.exe
+          cp -r wpf-out-x86/. staging-x86/
+          cp icon.ico README.md README-FA.md staging-x86/
+          # Preserve directory structure (locale satellite folders) — the
+          # WPF publish is NOT single-file anymore.
+          (cd staging-x64 && zip -r ../VPN5G-Windows-x64.zip .)
+          (cd staging-x86 && zip -r ../VPN5G-Windows-x86.zip .)
+          ls -la VPN5G-Windows-*.zip
+
+      - name: Upload artifact (x64)
         uses: actions/upload-artifact@v4
         with:
-          name: VPN5G-Windows
-          path: VPN5G-Windows.zip
+          name: VPN5G-Windows-x64
+          path: VPN5G-Windows-x64.zip
+
+      - name: Upload artifact (x86)
+        uses: actions/upload-artifact@v4
+        with:
+          name: VPN5G-Windows-x86
+          path: VPN5G-Windows-x86.zip
 
   installer:
     needs: build
@@ -117,81 +167,113 @@ jobs:
         with:
           go-version: '1.27'
 
-      - name: Build nmhost.exe (Native Messaging host)
+      - name: Build nmhost.exe (amd64 + 386)
         run: |
           $env:CGO_ENABLED = "0"
-          go build -trimpath -ldflags "-s -w" -o installer/staging/nmhost.exe ./cmd/nmhost
+          $env:GOOS = "windows"; $env:GOARCH = "amd64"
+          go build -trimpath -ldflags "-s -w" -o nmhost-amd64.exe ./cmd/nmhost
+          $env:GOOS = "windows"; $env:GOARCH = "386"
+          go build -trimpath -ldflags "-s -w" -o nmhost-386.exe ./cmd/nmhost
+          Get-ChildItem nmhost-*.exe | Format-Table Name, Length
 
-      - name: Download app artifact
+      - name: Download app artifacts
         uses: actions/download-artifact@v4
         with:
-          name: VPN5G-Windows
+          name: VPN5G-Windows-x64
 
-      - name: Stage installer files
+      - name: Download app artifacts (x86)
+        uses: actions/download-artifact@v4
+        with:
+          name: VPN5G-Windows-x86
+
+      - name: Stage installer files (per arch)
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path installer/staging | Out-Null
-          Expand-Archive -Path VPN5G-Windows.zip -DestinationPath installer/staging -Force
-          Get-ChildItem installer/staging
+          New-Item -ItemType Directory -Force -Path installer/staging-x64 | Out-Null
+          New-Item -ItemType Directory -Force -Path installer/staging-x86 | Out-Null
+          Expand-Archive -Path VPN5G-Windows-x64.zip -DestinationPath installer/staging-x64 -Force
+          Expand-Archive -Path VPN5G-Windows-x86.zip -DestinationPath installer/staging-x86 -Force
+          Copy-Item nmhost-amd64.exe installer/staging-x64/nmhost.exe
+          Copy-Item nmhost-386.exe installer/staging-x86/nmhost.exe
+          Get-ChildItem installer/staging-x64 | Format-Table Name, Length
+          Get-ChildItem installer/staging-x86 | Format-Table Name, Length
 
       - name: Install Inno Setup
         run: choco install innosetup -y
 
-      - name: Build installer
+      - name: Build installers (x64 + x86)
         run: |
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\taha-vpn5g.iss
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DArch=x64 installer\taha-vpn5g.iss
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DArch=x86 installer\taha-vpn5g.iss
           Get-ChildItem installer/output
 
-      - name: Upload installer artifact
+      - name: Upload installer artifact (x64)
         uses: actions/upload-artifact@v4
         with:
-          name: TAHA-VPN-5G-Setup
-          path: installer/output/TAHA VPN 5G Setup.exe
+          name: TAHA-VPN-5G-Setup-x64
+          path: installer/output/TAHA.VPN.5G.Setup.x64.exe
+
+      - name: Upload installer artifact (x86)
+        uses: actions/upload-artifact@v4
+        with:
+          name: TAHA-VPN-5G-Setup-x86
+          path: installer/output/TAHA.VPN.5G.Setup.x86.exe
 
   installer-smoke-test:
     needs: installer
     runs-on: windows-latest
+    strategy:
+      matrix:
+        arch: [x64, x86]
     steps:
       - name: Download installer
         uses: actions/download-artifact@v4
         with:
-          name: TAHA-VPN-5G-Setup
+          name: TAHA-VPN-5G-Setup-${{ matrix.arch }}
 
       - name: Silent install
         shell: pwsh
         run: |
           $installLog = Join-Path $env:TEMP "vpn5g-install.log"
-          $proc = Start-Process -FilePath ".\TAHA VPN 5G Setup.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/LOG=$installLog" -PassThru
+          $setup = ".\TAHA.VPN.5G.Setup.${{ matrix.arch }}.exe"
+          $proc = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/LOG=$installLog" -PassThru
           if (-not $proc.WaitForExit(300000)) {
             Write-Host "--- Inno Setup install log (last 60 lines) ---"
             if (Test-Path $installLog) { Get-Content $installLog -Tail 60 | Write-Host } else { Write-Host "No install log was written." }
             throw "Silent install timed out after 5 min (installer still running)"
           }
           if ($proc.ExitCode -ne 0) { throw "Silent install failed with exit code $($proc.ExitCode)" }
-          $appDir = Join-Path $env:LOCALAPPDATA "Programs\TAHA VPN 5G"
-          foreach ($f in @("vpn5g.exe", "Vpn5gWpf.exe", "nmhost.exe", "com.taha97kh.vpn5g.json")) {
+          # 1.1.53: admin install — Program Files (x64) or Program Files
+          # (x86) for the 32-bit build; the old %LOCALAPPDATA%\Programs
+          # path no longer applies.
+          $appDir = if ("${{ matrix.arch }}" -eq "x64") { Join-Path $env:ProgramFiles "TAHA VPN 5G" } else { Join-Path ${env:ProgramFiles(x86)} "TAHA VPN 5G" }
+          foreach ($f in @("vpn5g.exe", "vpn5g-watchdog.exe", "Vpn5gWpf.exe", "nmhost.exe", "com.taha97kh.vpn5g.json")) {
             if (-not (Test-Path (Join-Path $appDir $f))) { throw "$f missing after install in $appDir" }
           }
           $reg = Get-ItemProperty -Path "HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.taha97kh.vpn5g" -ErrorAction Stop
           Write-Host "NM host registered at: $($reg.'(default)')"
-          # 1.1.52: the app must be registered for uninstall — 1.1.51 never
-          # appeared in Control Panel / Settings > Apps on Aref's PC. The
-          # per-user installer writes HKCU ...\Uninstall\{AppId}_is1.
-          $uninsKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F3A2B1C-7D4E-4A9F-8C2D-1E5F6A7B8C9D}_is1"
+          # 1.1.53: admin install writes the uninstall key under HKLM,
+          # not HKCU (x86 build: the 32-bit registry view, WOW6432Node).
+          $uninsKey = if ("${{ matrix.arch }}" -eq "x64") { "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F3A2B1C-7D4E-4A9F-8C2D-1E5F6A7B8C9D}_is1" } else { "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\{8F3A2B1C-7D4E-4A9F-8C2D-1E5F6A7B8C9D}_is1" }
           if (-not (Test-Path $uninsKey)) { throw "Uninstall registry key missing after install: $uninsKey" }
           $disp = (Get-ItemProperty -Path $uninsKey -ErrorAction Stop).DisplayName
           Write-Host "Uninstall entry registered: $disp"
           if ($disp -notmatch "TAHA VPN 5G") { throw "Uninstall DisplayName is wrong: $disp" }
-          Write-Host "Silent install OK: files + NM host manifest + registry key present."
+          # 1.1.53: watchdog autostart Run key must exist.
+          $runVal = (Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -ErrorAction Stop)."TAHA VPN 5G Watchdog"
+          if (-not $runVal) { throw "Watchdog Run key missing after install" }
+          Write-Host "Watchdog Run key: $runVal"
+          Write-Host "Silent install OK: files + NM host manifest + registry keys present."
 
       - name: Run WPF app, check UI + NM host, then silent uninstall
         shell: pwsh
         run: |
-          $appDir = Join-Path $env:LOCALAPPDATA "Programs\TAHA VPN 5G"
-          # The WPF app starts the engine itself (VPN5G_NO_BROWSER=1 +
-          # VPN5G_NO_TRAY=1) and shows a native window — no WebView2,
-          # no browser. The engine's local API answering HTTP 200 is
-          # the liveness check, same as before.
+          $appDir = if ("${{ matrix.arch }}" -eq "x64") { Join-Path $env:ProgramFiles "TAHA VPN 5G" } else { Join-Path ${env:ProgramFiles(x86)} "TAHA VPN 5G" }
+          # Cold launch: no cached server list, no diagnostics — the
+          # gates must pass from the bundled snapshot / live fetch
+          # alone, like a first install.
+          $cacheDir = Join-Path $env:LOCALAPPDATA "TAHA VPN 5G"
+          if (Test-Path $cacheDir) { Remove-Item $cacheDir -Recurse -Force }
           $ui = Start-Process -FilePath (Join-Path $appDir "Vpn5gWpf.exe") -PassThru
           try {
             $ok = $false
@@ -205,8 +287,10 @@ jobs:
             }
             if (-not $ok) { throw "UI did not respond with HTTP 200 via the WPF app" }
             if ($ui.HasExited) { throw "Vpn5gWpf.exe exited unexpectedly" }
-            if (-not (Get-Process vpn5g -ErrorAction SilentlyContinue)) { throw "vpn5g.exe is not running as the WPF app's child" }
-            Write-Host "App runs after install: WPF window + engine API answer HTTP 200." 
+            # 1.1.53: the engine is the WATCHDOG's child, not the UI's.
+            if (-not (Get-Process vpn5g -ErrorAction SilentlyContinue)) { throw "vpn5g.exe is not running" }
+            if (-not (Get-Process vpn5g-watchdog -ErrorAction SilentlyContinue)) { throw "vpn5g-watchdog.exe is not running" }
+            Write-Host "App runs after install: WPF window + watchdog + engine API answer HTTP 200."
 
             # Native Messaging host: one framed {"type":"ping"} on stdin,
             # one framed reply on stdout; it must report app_running=true.
@@ -264,6 +348,19 @@ jobs:
               throw "COLD-LAUNCH GATE FAILED: /api/servers stayed at 0 servers for 180 s"
             }
             Write-Host "Cold-launch gate passed: servers are listed."
+            # 1.1.53 WATCHDOG GATE: kill the engine; the watchdog must
+            # bring it back on its own, without touching the UI.
+            Stop-Process -Name vpn5g -Force -ErrorAction Stop
+            Write-Host "Engine killed; waiting for the watchdog to restart it..."
+            $back = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              try {
+                $r = Invoke-WebRequest -Uri http://127.0.0.1:17890/api/config -UseBasicParsing -TimeoutSec 2
+                if ($r.StatusCode -eq 200) { $back = $true; break }
+              } catch { Start-Sleep -Seconds 1 }
+            }
+            if (-not $back) { throw "WATCHDOG GATE FAILED: /api/config did not answer within 30 s after killing vpn5g.exe" }
+            Write-Host "Watchdog gate passed: engine restarted itself."
           } finally {
             $crashLog = Join-Path $env:LOCALAPPDATA "TAHA VPN 5G\wpf-crash.log"
             if (Test-Path $crashLog) { Write-Host "--- wpf-crash.log ---"; Get-Content $crashLog -Raw | Write-Host }
@@ -273,8 +370,20 @@ jobs:
               $evts = Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='.NET Runtime'; StartTime=(Get-Date).AddMinutes(-10)} -ErrorAction Stop
               $evts | ForEach-Object { Write-Host "--- .NET Runtime event ---"; Write-Host $_.Message }
             } catch { Write-Host "No recent .NET Runtime events." }
-            # Silent uninstall must quit the app itself (via /api/quit)
-            # and remove the files + the NM host registry key.
+            # 1.1.53: quit via the window (CloseMainWindow -> BeginQuit ->
+            # /api/quit -> engine exits 0 -> watchdog exits). The UI no
+            # longer exits when the engine exits — it is not the engine's
+            # parent anymore — so /api/quit alone cannot stop the UI.
+            if ($ui -and -not $ui.HasExited) {
+              $ui.CloseMainWindow() | Out-Null
+              if (-not $ui.WaitForExit(15000)) { throw "Vpn5gWpf.exe did not exit within 15 s of CloseMainWindow" }
+            }
+            Start-Sleep -Seconds 3
+            if (Get-Process vpn5g -ErrorAction SilentlyContinue) { throw "vpn5g.exe still running after UI quit" }
+            if (Get-Process vpn5g-watchdog -ErrorAction SilentlyContinue) { throw "vpn5g-watchdog.exe still running after UI quit" }
+            Write-Host "Graceful quit OK: UI + engine + watchdog all stopped."
+            # Silent uninstall must remove the files + the NM host
+            # registry key + the watchdog Run key + the uninstall key.
             $unins = Join-Path $appDir "unins000.exe"
             if (Test-Path $unins) {
               $un = Start-Process -FilePath $unins -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
@@ -283,27 +392,29 @@ jobs:
               throw "unins000.exe missing in $appDir"
             }
             Start-Sleep -Seconds 5
-            $ui.Refresh()
-            if ($ui -and -not $ui.HasExited) { throw "Vpn5gWpf.exe still running after uninstall" }
-            if (Get-Process vpn5g -ErrorAction SilentlyContinue) { throw "vpn5g.exe still running after uninstall" }
             if (Test-Path $appDir) { throw "install dir still present after uninstall" }
             if (Test-Path "HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.taha97kh.vpn5g") { throw "NM host registry key still present after uninstall" }
-            $uninsKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F3A2B1C-7D4E-4A9F-8C2D-1E5F6A7B8C9D}_is1"
+            $runProps = Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -ErrorAction SilentlyContinue
+            if ($runProps."TAHA VPN 5G Watchdog") { throw "Watchdog Run key still present after uninstall" }
+            $uninsKey = if ("${{ matrix.arch }}" -eq "x64") { "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F3A2B1C-7D4E-4A9F-8C2D-1E5F6A7B8C9D}_is1" } else { "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\{8F3A2B1C-7D4E-4A9F-8C2D-1E5F6A7B8C9D}_is1" }
             if (Test-Path $uninsKey) { throw "Uninstall registry key still present after uninstall" }
-            Write-Host "Silent uninstall OK: app stopped, files + registry key removed."
+            Write-Host "Silent uninstall OK: app stopped, files + registry keys removed."
           }
 
   smoke-test:
     needs: build
     runs-on: windows-latest
+    strategy:
+      matrix:
+        arch: [x64, x86]
     steps:
       - name: Download artifact
         uses: actions/download-artifact@v4
         with:
-          name: VPN5G-Windows
+          name: VPN5G-Windows-${{ matrix.arch }}
 
       - name: Extract
-        run: Expand-Archive -Path VPN5G-Windows.zip -DestinationPath app -Force
+        run: Expand-Archive -Path VPN5G-Windows-${{ matrix.arch }}.zip -DestinationPath app -Force
 
       - name: Run exe and check the UI answers HTTP 200
         shell: pwsh
@@ -353,7 +464,8 @@ jobs:
       - name: Run the WPF app and check the UI answers HTTP 200
         shell: pwsh
         run: |
-          if (-not (Test-Path ".\app\Vpn5gWpf.exe")) { throw "Vpn5gWpf.exe missing from VPN5G-Windows.zip" }
+          if (-not (Test-Path ".\app\Vpn5gWpf.exe")) { throw "Vpn5gWpf.exe missing from VPN5G-Windows-${{ matrix.arch }}.zip" }
+          if (-not (Test-Path ".\app\vpn5g-watchdog.exe")) { throw "vpn5g-watchdog.exe missing from VPN5G-Windows-${{ matrix.arch }}.zip" }
           # Cold launch: no cached server list — the gate must pass from the
           # bundled snapshot / live fetch alone, like a first install. (The
           # engine-direct step above may have written a cache.)
@@ -372,7 +484,9 @@ jobs:
             }
             if (-not $ok) { throw "UI did not respond with HTTP 200 via the WPF app" }
             if ($ui.HasExited) { throw "Vpn5gWpf.exe exited unexpectedly" }
-            if (-not (Get-Process vpn5g -ErrorAction SilentlyContinue)) { throw "vpn5g.exe is not running as the WPF app's child" }
+            # 1.1.53: the engine is the WATCHDOG's child, not the UI's.
+            if (-not (Get-Process vpn5g -ErrorAction SilentlyContinue)) { throw "vpn5g.exe is not running" }
+            if (-not (Get-Process vpn5g-watchdog -ErrorAction SilentlyContinue)) { throw "vpn5g-watchdog.exe is not running" }
             $s = Invoke-WebRequest -Uri http://127.0.0.1:17890/api/stats -UseBasicParsing -TimeoutSec 5
             if ($s.StatusCode -ne 200) { throw "/api/stats did not answer HTTP 200" }
             # 1.1.52 COLD-LAUNCH GATE: the engine answering HTTP 200 is NOT
@@ -397,7 +511,20 @@ jobs:
               throw "COLD-LAUNCH GATE FAILED: /api/servers stayed at 0 servers for 180 s"
             }
             Write-Host "Cold-launch gate passed: servers are listed."
-            Write-Host "WPF smoke test passed: UI + /api/stats reachable, both processes running."
+            # 1.1.53 WATCHDOG GATE: kill the engine; the watchdog must
+            # bring it back on its own, without touching the UI.
+            Stop-Process -Name vpn5g -Force -ErrorAction Stop
+            Write-Host "Engine killed; waiting for the watchdog to restart it..."
+            $back = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              try {
+                $r = Invoke-WebRequest -Uri http://127.0.0.1:17890/api/config -UseBasicParsing -TimeoutSec 2
+                if ($r.StatusCode -eq 200) { $back = $true; break }
+              } catch { Start-Sleep -Seconds 1 }
+            }
+            if (-not $back) { throw "WATCHDOG GATE FAILED: /api/config did not answer within 30 s after killing vpn5g.exe" }
+            Write-Host "Watchdog gate passed: engine restarted itself."
+            Write-Host "WPF smoke test passed: UI + /api/stats reachable, all processes running."
           } finally {
             $crashLog = Join-Path $env:LOCALAPPDATA "TAHA VPN 5G\wpf-crash.log"
             if (Test-Path $crashLog) { Write-Host "--- wpf-crash.log ---"; Get-Content $crashLog -Raw | Write-Host }
@@ -407,11 +534,52 @@ jobs:
               $evts = Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='.NET Runtime'; StartTime=(Get-Date).AddMinutes(-10)} -ErrorAction Stop
               $evts | ForEach-Object { Write-Host "--- .NET Runtime event ---"; Write-Host $_.Message }
             } catch { Write-Host "No recent .NET Runtime events." }
-            # Quitting via /api/quit must stop the app AND the WPF window.
-            try { Invoke-WebRequest -Uri http://127.0.0.1:17890/api/quit -Method Post -UseBasicParsing -TimeoutSec 5 | Out-Null } catch {}
-            Start-Sleep -Seconds 5
-            $ui.Refresh()
-            if (-not $ui.HasExited) { throw "Vpn5gWpf.exe still running after /api/quit" }
-            if (Get-Process vpn5g -ErrorAction SilentlyContinue) { throw "vpn5g.exe still running after /api/quit" }
-            Write-Host "WPF quit OK: both processes stopped."
+            # 1.1.53: quit via the window (CloseMainWindow -> BeginQuit ->
+            # /api/quit -> engine exits 0 -> watchdog exits).
+            if ($ui -and -not $ui.HasExited) {
+              $ui.CloseMainWindow() | Out-Null
+              if (-not $ui.WaitForExit(15000)) { throw "Vpn5gWpf.exe did not exit within 15 s of CloseMainWindow" }
+            }
+            Start-Sleep -Seconds 3
+            if (Get-Process vpn5g -ErrorAction SilentlyContinue) { throw "vpn5g.exe still running after UI quit" }
+            if (Get-Process vpn5g-watchdog -ErrorAction SilentlyContinue) { throw "vpn5g-watchdog.exe still running after UI quit" }
+            Write-Host "WPF quit OK: UI + engine + watchdog all stopped."
+          }
+
+      - name: Bundled-list gate — UI shows servers with NO engine at all
+        shell: pwsh
+        run: |
+          # 1.1.53 BUNDLED-LIST GATE: hide the watchdog binary so the UI
+          # cannot start any supervision (and therefore no engine). The
+          # UI must still show the embedded 300-server list immediately.
+          # Proof on disk: %LOCALAPPDATA%\TAHA VPN 5G\bundled-list.json
+          # (count + version), written by LoadBundledServersAsync.
+          $cacheDir = Join-Path $env:LOCALAPPDATA "TAHA VPN 5G"
+          if (Test-Path $cacheDir) { Remove-Item $cacheDir -Recurse -Force }
+          Rename-Item -Path ".\app\vpn5g-watchdog.exe" -NewName "vpn5g-watchdog.exe.bak" -ErrorAction Stop
+          $ui = Start-Process -FilePath ".\app\Vpn5gWpf.exe" -PassThru
+          try {
+            $bundled = $null
+            for ($i = 0; $i -lt 30; $i++) {
+              $f = Join-Path $cacheDir "bundled-list.json"
+              if (Test-Path $f) {
+                $bundled = Get-Content $f -Raw | ConvertFrom-Json
+                break
+              }
+              Start-Sleep -Seconds 1
+              $ui.Refresh()
+              if ($ui.HasExited) { throw "Vpn5gWpf.exe exited during the bundled-list gate (exit code $($ui.ExitCode))" }
+            }
+            if ($null -eq $bundled) { throw "BUNDLED-LIST GATE FAILED: bundled-list.json never appeared within 30 s" }
+            Write-Host "bundled-list.json: count=$($bundled.count), version=$($bundled.version)"
+            if ([int]$bundled.count -lt 1) { throw "BUNDLED-LIST GATE FAILED: bundled list is empty (count=$($bundled.count))" }
+            if (Get-Process vpn5g -ErrorAction SilentlyContinue) { throw "BUNDLED-LIST GATE FAILED: an engine is running — the gate must run with no engine" }
+            if (Get-Process vpn5g-watchdog -ErrorAction SilentlyContinue) { throw "BUNDLED-LIST GATE FAILED: a watchdog is running — the gate must run with no supervision" }
+            Write-Host "Bundled-list gate passed: $($bundled.count) servers shown with no engine."
+          } finally {
+            if ($ui -and -not $ui.HasExited) {
+              $ui.CloseMainWindow() | Out-Null
+              if (-not $ui.WaitForExit(15000)) { Stop-Process -Id $ui.Id -Force }
+            }
+            Rename-Item -Path ".\app\vpn5g-watchdog.exe.bak" -NewName "vpn5g-watchdog.exe" -ErrorAction SilentlyContinue
           }

@@ -33,12 +33,13 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _updateCheckTimer;
     private readonly DispatcherTimer _updateStatusTimer;
 
-    private Process? _engineProcess;
-    private bool _engineOwned;
     private bool _engineReady;
     private bool _quitting;
+    private bool _quitCompleted;
     private bool _diagnosticsUploaded;
     private bool _diagnosticsUploadInFlight;
+    private bool _earlyDiagnosticsDone;
+    private bool _bundledLoaded;
     private DateTime _lastEngineRetryUtc = DateTime.MinValue;
     private bool _engineStartInFlight;
     private readonly object _engineStartLock = new();
@@ -76,7 +77,7 @@ public partial class MainWindow : Window
     private readonly object _engineLogLock = new();
 
     /// <summary>
-    /// The real app version, from the assembly (csproj Version 1.1.52)
+    /// The real app version, from the assembly (csproj Version 1.1.53)
     /// — never a hardcoded string. The 1.1.47 literals here used to tell
     /// Aref he had 1.1.47 and "the newest version", so the updater never
     /// prompted him.
@@ -86,7 +87,7 @@ public partial class MainWindow : Window
         get
         {
             var v = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
-            return v is null ? "1.1.52" : $"{v.Major}.{v.Minor}.{v.Build}";
+            return v is null ? "1.1.53" : $"{v.Major}.{v.Minor}.{v.Build}";
         }
     }
 
@@ -134,6 +135,10 @@ public partial class MainWindow : Window
             AnimateEntrance();
             ApplyLanguage();
             await LoadServerCacheAsync();
+            // 1.1.53: the bundled snapshot is shown FIRST, before any
+            // engine contact — the list is never empty on first launch,
+            // even when the engine is down (Eon-style baked-in list).
+            await LoadBundledServersAsync();
             // 1.1.51: the poll timer starts BEFORE the engine — in 1.1.50
             // a failed engine start threw inside StartEngineAsync and
             // killed this whole handler, so the timer never started and
@@ -141,7 +146,27 @@ public partial class MainWindow : Window
             // also retries the engine (PollOnceAsync) while it is down.
             _pollTimer.Start();
             _updateCheckTimer.Start();
-            await StartEngineAsync();
+            // 1.1.53: the engine is owned by the watchdog now, not by
+            // this window — fire-and-forget, never awaited here. The old
+            // awaited StartEngineAsync could sit in the stale-engine
+            // replace/kill loops for ~8 minutes (each GetConfigAsync
+            // takes up to 8 s) while the status bar said
+            // «در حال آماده‌سازی…» and the poll loop was neutered by
+            // the _engineStartInFlight guard. That is the "app hangs on
+            // launch" report. The wait below is bounded and off-thread.
+            _ = StartEngineAsync();
+            // 1.1.53: early diagnostics — if the engine still has not
+            // answered 15 s after launch, save + upload the row NOW.
+            // In 1.1.52 the row was only written after the start
+            // sequence finished, so killing the app mid-start (the
+            // minutes-long R2 case) left zero rows from the real PC.
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(TimeSpan.FromSeconds(15)).ConfigureAwait(false);
+                if (_quitting || _engineReady || _earlyDiagnosticsDone) return;
+                _earlyDiagnosticsDone = true;
+                await UploadDiagnosticsAsync("engine_unreachable").ConfigureAwait(false);
+            });
             // First-launch picker — AFTER the engine is up. 1.1.49
             // originally showed it modally before StartEngineAsync, which
             // blocked the engine on every fresh install (the smoke tests
@@ -306,15 +331,110 @@ public partial class MainWindow : Window
             var json = await File.ReadAllTextAsync(CachePath).ConfigureAwait(false);
             var list = JsonSerializer.Deserialize<List<ServerDto>>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
             if (list is null) return;
-            Dispatcher.Invoke(() =>
-            {
-                foreach (var s in list)
-                    UpsertServer(s, isCacheLoad: true);
-            });
+            Dispatcher.Invoke(() => AddServersBulk(list));
         }
         catch
         {
             // Corrupt cache: ignore and start empty; the engine fetch repopulates.
+        }
+    }
+
+    /// <summary>
+    /// 1.1.53: bulk insert for the server list. Adding ~3,000 rows one
+    /// by one to an ObservableCollection bound to a grouped + sorted
+    /// CollectionView re-sorts and re-groups the view on EVERY Add —
+    /// an O(n^2)-ish storm on the dispatcher thread that froze the
+    /// window for seconds (the "app hangs, menus hide" report: a frozen
+    /// window does not repaint, and queued taps fire all at once when
+    /// the thread frees). DeferRefresh() makes the whole batch cost a
+    /// single sort/group pass. Every list load goes through here.
+    /// </summary>
+    private void AddServersBulk(IEnumerable<ServerDto> list)
+    {
+        var view = CollectionViewSource.GetDefaultView(_servers);
+        using (view.DeferRefresh())
+        {
+            foreach (var s in list)
+                UpsertServer(s, isCacheLoad: false);
+        }
+    }
+
+    /// <summary>
+    /// 1.1.53: the bundled server snapshot, embedded in the UI
+    /// (Vpn5gWpf.csproj: bundled-servers.json, same file the engine
+    /// embeds in store.go). Shown immediately at startup, BEFORE any
+    /// engine contact — the list is never empty on first launch, even
+    /// when the engine is down (Eon-style baked-in list). Entries carry
+    /// only protocol/country/name/uri; they merge with the live list
+    /// via UpsertServer (keyed by Uri when Id is empty), so the engine
+    /// fills in real flags, pings and free/allowed flags when it
+    /// answers. Bundled rows are marked Free + Allowed so they show in
+    /// the free tab and are tappable; the engine enforces the real
+    /// free-20 / subscriber rules on merge.
+    /// </summary>
+    private async Task LoadBundledServersAsync()
+    {
+        if (_bundledLoaded) return;
+        _bundledLoaded = true;
+        try
+        {
+            using var stream = System.Reflection.Assembly.GetExecutingAssembly()
+                .GetManifestResourceStream("bundled-servers.json");
+            if (stream is null) return;
+            using var doc = await JsonDocument.ParseAsync(stream).ConfigureAwait(false);
+            var list = new List<ServerDto>();
+            foreach (var el in doc.RootElement.EnumerateArray())
+            {
+                if (el.ValueKind == JsonValueKind.String)
+                {
+                    var uri = el.GetString();
+                    if (!string.IsNullOrWhiteSpace(uri))
+                        list.Add(new ServerDto { Uri = uri, Free = true, Allowed = true });
+                    continue;
+                }
+                if (el.ValueKind != JsonValueKind.Object) continue;
+                var uri2 = el.TryGetProperty("uri", out var u) && u.ValueKind == JsonValueKind.String ? u.GetString() : null;
+                if (string.IsNullOrWhiteSpace(uri2)) continue;
+                var country = el.TryGetProperty("country", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() : null;
+                list.Add(new ServerDto
+                {
+                    Uri = uri2,
+                    Protocol = el.TryGetProperty("protocol", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null,
+                    Country = country,
+                    CountryFa = country,
+                    Name = el.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() : null,
+                    Free = true,
+                    Allowed = true,
+                });
+            }
+            if (list.Count == 0) return;
+            Dispatcher.Invoke(() =>
+            {
+                AddServersBulk(list);
+                _serversLoaded = true;
+                ServersCountText.Text = $"{_servers.Count} سرور (لیست داخلی) — در حال بروزرسانی…";
+                UpdateEmptyState(null);
+            });
+            // 1.1.53: observable proof the bundled list loaded — a tiny
+            // status file support (and the CI bundled-list gate) can
+            // read even when the engine is down and the window cannot be
+            // inspected. Written off-thread; never blocks the UI.
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TAHA VPN 5G");
+                    Directory.CreateDirectory(dir);
+                    File.WriteAllText(Path.Combine(dir, "bundled-list.json"),
+                        JsonSerializer.Serialize(new { count = list.Count, loadedAt = DateTime.UtcNow.ToString("o"), version = AppVersion }));
+                }
+                catch { }
+            });
+        }
+        catch
+        {
+            // No bundled list (or a bad one): the engine fetch is the
+            // fallback, exactly as in 1.1.52.
         }
     }
 
@@ -355,103 +475,72 @@ public partial class MainWindow : Window
             && string.Equals(ev, AppVersion, StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>
-    /// Replace a stale engine that holds 127.0.0.1:17890: ask it to quit
-    /// cleanly first (POST /api/quit), wait for the port to go quiet,
-    /// then kill any remaining vpn5g.exe by name. Our own engine is not
-    /// started yet at this point, so any vpn5g process here is stale by
-    /// definition. Best-effort: the caller starts the bundled engine
-    /// afterwards either way.
-    /// </summary>
-    private async Task ReplaceStaleEngineAsync()
-    {
-        try { await _api.QuitAsync().ConfigureAwait(false); } catch { }
-        // 1.1.51: 5 s was not enough for a busy engine to exit (a stale
-        // holder that is still answering makes the bundled engine exit
-        // at once on its single-instance guard). Give the clean quit
-        // 15 s before escalating to a kill, and the kill 10 s.
-        for (var i = 0; i < 30; i++)
-        {
-            await Task.Delay(500).ConfigureAwait(false);
-            if (await _api.GetConfigAsync().ConfigureAwait(false) is null) return;
-        }
-        try
-        {
-            foreach (var p in Process.GetProcessesByName("vpn5g"))
-            {
-                try { p.Kill(); } catch { }
-                p.Dispose();
-            }
-        }
-        catch { }
-        for (var i = 0; i < 20; i++)
-        {
-            await Task.Delay(500).ConfigureAwait(false);
-            if (await _api.GetConfigAsync().ConfigureAwait(false) is null) return;
-        }
-        WriteEngineLog("stale engine still answering after quit + kill — starting bundled engine anyway");
-    }
+    // ------------------------------------------------------------ engine start
+    // 1.1.53: the UI no longer starts, kills, or replaces the engine.
+    // That job belongs to vpn5g-watchdog.exe (cmd/watchdog), a
+    // user-session supervisor detached from this window: it survives the
+    // UI closing or crashing, owns vpn5g.exe, health-checks it every 5 s
+    // with a 2 s probe, and restarts it on crash/hang. The 1.1.52 code
+    // below used to do the same work inline — ReplaceStaleEngineAsync
+    // (30 x GetConfigAsync at an 8 s timeout = up to ~255 s) +
+    // KillNonAnsweringEngineAsync + two 30 s StartBundledEngineAndWait
+    // attempts — so the Loaded handler could sit in StartEngineAsync
+    // for ~8 minutes showing only «در حال آماده‌سازی…» while the poll
+    // loop was neutered by the _engineStartInFlight guard. That is the
+    // "app hangs on launch, no servers, no diagnostics row" report:
+    // the diagnostics upload only ran AFTER that sequence finished, so
+    // killing the app mid-start left zero rows from the real PC.
+    //
+    // The UI now only (1) makes sure the watchdog is running (start it
+    // detached if it is not — never wait on it) and (2) polls the
+    // engine API with a 2 s probe until it answers, bounded to 60 s.
+    // The bundled server list is already on screen by then
+    // (LoadBundledServersAsync), so the user never stares at an empty
+    // list while the engine comes up. The poll loop keeps retrying
+    // afterwards, exactly as in 1.1.51.
+    private static string WatchdogExePath => Path.Combine(ExeDir(), "vpn5g-watchdog.exe");
 
     /// <summary>
-    /// 1.1.52: kill a leftover vpn5g.exe that does NOT answer the local
-    /// API. Root cause of 1.1.51 failing on Aref's PC exactly like 1.1.50:
-    /// 1.1.50 left an orphaned engine holding the single-instance mutex
-    /// ("TAHA VPN 5G Single Instance", single_windows.go) while its HTTP
-    /// server was dead. Every new bundled engine then exits at once on the
-    /// guard, GetConfigAsync returns null, and ReplaceStaleEngineAsync is
-    /// never reached — it only replaces an engine that ANSWERS. The UI
-    /// retried the same doomed start forever (engine_unreachable), and the
-    /// installer was blocked the same way: SetupMutex is the same mutex, so
-    /// setup refuses to run while the invisible orphan lives, and nothing
-    /// is ever registered in Control Panel. Only runs when nothing
-    /// answers: a healthy engine is adopted, never killed.
+    /// Start the watchdog detached if it is not already running. The
+    /// watchdog owns its own named mutex ("TAHA VPN 5G Watchdog"): if
+    /// another copy is alive, our start exits at once and we just adopt
+    // the engine it supervises. Fire-and-forget by design — the UI must
+    /// never wait on a child process. In portable mode (no install, no
+    /// Run key) this is what starts supervision; in installed mode the
+    /// Run key already started it at login.
     /// </summary>
-    private async Task KillNonAnsweringEngineAsync()
+    private void StartWatchdogIfNeeded()
     {
         try
         {
-            var leftovers = Process.GetProcessesByName("vpn5g");
-            if (leftovers.Length == 0) return;
-            // Re-check right before killing: never kill an engine that answers.
-            if (await _api.GetConfigAsync().ConfigureAwait(false) is not null)
+            if (Process.GetProcessesByName("vpn5g-watchdog").Length > 0) return;
+            var exe = WatchdogExePath;
+            if (!File.Exists(exe))
             {
-                foreach (var p in leftovers) p.Dispose();
+                WriteEngineLog("watchdog missing next to the UI — running without supervision (portable fallback)");
                 return;
             }
-            foreach (var p in leftovers)
+            var start = new ProcessStartInfo(exe)
             {
-                try
-                {
-                    WriteEngineLog($"killing non-answering leftover vpn5g.exe (pid {p.Id})");
-                    p.Kill();
-                }
-                catch (Exception ex)
-                {
-                    WriteEngineLog($"kill leftover vpn5g.exe failed: {ex.Message}");
-                }
-                finally { p.Dispose(); }
-            }
-            for (var i = 0; i < 20; i++)
-            {
-                await Task.Delay(500).ConfigureAwait(false);
-                if (Process.GetProcessesByName("vpn5g").Length == 0) return;
-            }
-            WriteEngineLog("leftover vpn5g.exe still present after kill — starting bundled engine anyway");
+                WorkingDirectory = ExeDir(),
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            var p = Process.Start(start);
+            WriteEngineLog($"watchdog started (pid {p?.Id})");
+            p?.Dispose();
         }
         catch (Exception ex)
         {
-            WriteEngineLog($"KillNonAnsweringEngineAsync failed: {ex.GetType().Name}: {ex.Message}");
+            WriteEngineLog($"watchdog start failed: {ex.GetType().Name}: {ex.Message}");
         }
     }
 
     /// <summary>
-    /// 1.1.51: single-flight guard for the engine start. Two concurrent
-    /// StartEngineAsync runs are NOT harmless: the second one can ADOPT
-    /// the engine the first one just started (setting _engineOwned =
-    /// false), and then /api/quit no longer shuts the WPF window down —
-    /// the smoke test caught exactly that (engine quit, UI stayed alive).
-    /// The poll loop retries every 10 s, so this guard is what keeps a
-    /// retry from ever overlapping a start that is still running.
+    /// 1.1.51: single-flight guard for the engine wait. Two concurrent
+    /// waits are harmless here (both only poll), but the guard keeps the
+    /// 10 s poll retry from ever overlapping a wait that is still
+    /// running, and it keeps the retry cadence honest.
     /// </summary>
     private async Task StartEngineAsync()
     {
@@ -473,29 +562,21 @@ public partial class MainWindow : Window
 
     private async Task StartEngineAsyncCore()
     {
-        // 1.1.51: this whole body runs on thread-pool threads (every await
-        // uses ConfigureAwait(false)). In 1.1.50 the failure paths set
-        // EngineErrorBar.Visibility DIRECTLY from those threads, which
-        // throws InvalidOperationException; the exception escaped into the
-        // Loaded handler, killed it (the poll timer never started, no
-        // server ever loaded, and the diagnostics upload placed AFTER the
-        // throwing line never ran — hence 0 rows in the diagnostics table
-        // even though the engine was down). Every UI touch below goes
-        // through the dispatcher (ShowEngineError), and nothing here is
-        // allowed to fault the caller anymore.
+        // This whole body runs on thread-pool threads (every await uses
+        // ConfigureAwait(false)). Every UI touch goes through the
+        // dispatcher (ShowEngineError / SetEngineState); nothing here is
+        // allowed to fault the caller.
         try
         {
-        SetEngineState("در حال آماده‌سازی…");
-        OpenEngineLog();
-        // Engine already running (started by the installer, or a previous
-        // session that is still alive)? Adopt it ONLY when it reports
-        // our version — a stale engine is replaced, never adopted.
-        var config = await _api.GetConfigAsync().ConfigureAwait(false);
-        if (config is not null)
-        {
-            if (EngineVersionMatches(config.Version))
+            SetEngineState("در حال آماده‌سازی…");
+            OpenEngineLog();
+            StartWatchdogIfNeeded();
+
+            // Fast path: the watchdog (or a previous session) already has
+            // an engine of our version answering.
+            var config = await _api.GetConfigFastAsync().ConfigureAwait(false);
+            if (config is not null && EngineVersionMatches(config.Version))
             {
-                _engineOwned = false;
                 _engineReady = true;
                 _engineVersion = config.Version;
                 await RefreshServersAsync().ConfigureAwait(false);
@@ -504,185 +585,49 @@ public partial class MainWindow : Window
                 ScheduleEmptyListDiagnosticsCheck();
                 return;
             }
-            WriteEngineLog($"stale engine answering (version {config.Version ?? "?"}) — expected v{AppVersion}, replacing it");
-            await ReplaceStaleEngineAsync().ConfigureAwait(false);
-        }
-
-        // 1.1.52: nothing answers — but a leftover vpn5g.exe may still
-        // hold the single-instance mutex while its HTTP server is dead
-        // (see KillNonAnsweringEngineAsync). Without this kill the two
-        // attempts below exit at once on the guard every single time.
-        await KillNonAnsweringEngineAsync().ConfigureAwait(false);
-
-        // Start the bundled engine (up to 2 attempts: our process can
-        // exit at once when the single-instance guard finds an engine
-        // we have not killed yet).
-        for (var attempt = 0; attempt < 2 && !_engineReady; attempt++)
-        {
-            if (!await StartBundledEngineAndWaitAsync().ConfigureAwait(false))
-                continue;
-            // The engine that finally answered must be OUR version.
-            config = await _api.GetConfigAsync().ConfigureAwait(false);
-            if (!EngineVersionMatches(config?.Version))
+            if (config is not null)
             {
-                WriteEngineLog($"engine answering is not v{AppVersion} (got {config?.Version ?? "?"}) — replacing it");
-                await ReplaceStaleEngineAsync().ConfigureAwait(false);
-                _engineReady = false;
-                continue;
+                // A stale engine answers — the watchdog replaces it; the
+                // UI only waits, it never kills anything itself anymore.
+                WriteEngineLog($"stale engine answering (version {config.Version ?? "?"}) — expected v{AppVersion}; watchdog replaces it");
             }
-            _engineReady = true;
-            _engineVersion = config?.Version;
-        }
-        if (!_engineReady)
-        {
-            // Diagnostics FIRST: in 1.1.50 the upload sat after the
-            // cross-thread Visibility set that threw, so it never ran.
-            // 1.1.52: AWAIT it. Fire-and-forget dies with the process
-            // when the user closes the app seconds after the failure,
-            // which is why 1.1.51 produced zero diagnostics rows from
-            // Aref's PC even though the upload code ran. The POST times
-            // out after ~6 s, so this cannot stall startup for long.
-            WriteEngineLog("engine not ready after start attempts — uploading diagnostics");
+
+            // Bounded wait for the watchdog to bring the engine up:
+            // 60 s of 2 s probes. The old code waited up to ~8 minutes
+            // here (8 s probes in the replace/kill loops); a hung
+            // engine must never hold the UI hostage that long. After
+            // this returns the poll loop retries every 10 s, and the
+            // 15 s early-diagnostics timer has already saved a row if
+            // the user kills the app in the meantime.
+            var deadline = DateTime.UtcNow.AddSeconds(60);
+            while (DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(500).ConfigureAwait(false);
+                config = await _api.GetConfigFastAsync().ConfigureAwait(false);
+                if (config is not null && EngineVersionMatches(config.Version))
+                {
+                    _engineReady = true;
+                    _engineVersion = config.Version;
+                    await RefreshServersAsync().ConfigureAwait(false);
+                    await RefreshPlansAsync().ConfigureAwait(false);
+                    await RefreshSafeModeAsync().ConfigureAwait(false);
+                    ScheduleEmptyListDiagnosticsCheck();
+                    return;
+                }
+            }
+            WriteEngineLog("engine not ready after 60 s wait — the watchdog keeps retrying; uploading diagnostics");
             await UploadDiagnosticsAsync("engine_unreachable").ConfigureAwait(false);
-            ShowEngineError("برنامه پاسخ نمی‌دهد.");
-            return;
-        }
-        await RefreshServersAsync().ConfigureAwait(false);
-        await RefreshPlansAsync().ConfigureAwait(false);
-        await RefreshSafeModeAsync().ConfigureAwait(false);
-        ScheduleEmptyListDiagnosticsCheck();
+            ShowEngineError("موتور پاسخ نمی‌دهد — لیست داخلی نمایش داده شده است.");
         }
         catch (Exception ex)
         {
             // Never let the startup sequence die quietly: log it, upload
             // diagnostics, show the error bar — and leave _engineReady
             // false so the poll loop retries the engine every 10 s.
-            WriteEngineLog($"engine start failed: {ex.GetType().Name}: {ex.Message}");
+            WriteEngineLog($"engine wait failed: {ex.GetType().Name}: {ex.Message}");
             await UploadDiagnosticsAsync("engine_unreachable").ConfigureAwait(false);
-            ShowEngineError("برنامه پاسخ نمی‌دهد.");
+            ShowEngineError("موتور پاسخ نمی‌دهد — لیست داخلی نمایش داده شده است.");
         }
-    }
-
-    /// <summary>
-    /// Start the bundled vpn5g.exe as a child process and wait (≤30 s)
-    /// for its local API. True when some engine answers afterwards (ours
-    /// or an already-running one with our version — the caller re-checks
-    /// the version). False when the process exited early or never
-    /// answered; the caller may replace a stale holder and retry once.
-    /// </summary>
-    private async Task<bool> StartBundledEngineAndWaitAsync()
-    {
-        var exe = Path.Combine(ExeDir(), "vpn5g.exe");
-        if (!File.Exists(exe))
-        {
-            _ = UploadDiagnosticsAsync("engine_missing");
-            ShowEngineError("فایل vpn5g.exe کنار برنامه پیدا نشد.");
-            return false;
-        }
-        try
-        {
-            var start = new ProcessStartInfo(exe)
-            {
-                WorkingDirectory = ExeDir(),
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                // 1.1.49: the engine's stdout/stderr used to be discarded
-                // entirely (no redirect), so its log lines — including
-                // every refresh result — were lost. Capture them to
-                // %LOCALAPPDATA%\TAHA VPN 5G\engine.log.
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
-            start.Environment["VPN5G_NO_BROWSER"] = "1";
-            start.Environment["VPN5G_NO_TRAY"] = "1";
-            _engineProcess = Process.Start(start);
-            _engineOwned = true;
-            OpenEngineLog();
-            WriteEngineLog($"engine started (pid {_engineProcess?.Id})");
-            if (_engineProcess is not null)
-            {
-                _engineProcess.OutputDataReceived += (_, e) => { if (e.Data is not null) WriteEngineLog(e.Data); };
-                _engineProcess.ErrorDataReceived += (_, e) => { if (e.Data is not null) WriteEngineLog("ERR " + e.Data); };
-                try
-                {
-                    _engineProcess.BeginOutputReadLine();
-                    _engineProcess.BeginErrorReadLine();
-                }
-                catch { /* Engine already gone — the poll loop reports it. */ }
-            }
-            // If the engine we started quits cleanly (POST /api/quit
-            // exits 0), the UI has no engine anymore — quit the whole
-            // app. A crash (non-zero) leaves the window open so the
-            // poll error bar + retry can handle it. _engineReady guards
-            // the startup race where the single-instance guard exits
-            // because another engine is already running.
-            var engine = _engineProcess;
-            if (engine is not null)
-            {
-                engine.EnableRaisingEvents = true;
-                engine.Exited += (s, _) =>
-                {
-                    if (s is Process p)
-                    {
-                        WriteEngineLog($"engine exited (code {p.ExitCode})");
-                        if (p.ExitCode == 0 && _engineOwned && _engineReady && !_quitting)
-                            Dispatcher.Invoke(() => System.Windows.Application.Current?.Shutdown());
-                    }
-                };
-            }
-        }
-        catch (Exception ex)
-        {
-            // 1.1.52: a launch failure is usually the engine binary being
-            // blocked (antivirus/Defender quarantining the unsigned
-            // vpn5g.exe) or removed — surface the real reason instead of
-            // a bare "could not start", and carry it into diagnostics
-            // (the exception text lands in the log tail of the row).
-            WriteEngineLog($"engine launch failed: {ex.GetType().Name}: {ex.Message}");
-            _ = UploadDiagnosticsAsync("engine_launch_failed");
-            ShowEngineError("موتور شروع نشد — ممکن است آنتی‌ویروس فایل vpn5g.exe را مسدود کرده باشد.");
-            return false;
-        }
-
-        // Wait for the local API (up to 30 s), polling every 500 ms.
-        var deadline = DateTime.UtcNow.AddSeconds(30);
-        while (DateTime.UtcNow < deadline)
-        {
-            if (_engineProcess?.HasExited == true)
-            {
-                var exitCode = _engineProcess.ExitCode;
-                // The engine's own single-instance guard may have exited
-                // because another copy is already running — re-check once.
-                var running = await _api.GetConfigAsync().ConfigureAwait(false);
-                if (running is not null)
-                {
-                    if (EngineVersionMatches(running.Version))
-                    {
-                        _engineReady = true;
-                        _engineOwned = false;
-                        return true;
-                    }
-                    // A STALE engine holds the port — the caller replaces
-                    // it and retries; never adopt it here.
-                    WriteEngineLog($"our engine exited: stale engine (version {running.Version ?? "?"}) holds the port");
-                    return false;
-                }
-                // 1.1.52: the exit code is the concrete clue (1 = the
-                // engine itself refused to start, e.g. port bind failed;
-                // a blocked binary usually fails earlier, at Process.Start).
-                WriteEngineLog($"engine exited early (code {exitCode}) before answering the local API");
-                _ = UploadDiagnosticsAsync("engine_unreachable");
-                ShowEngineError($"موتور زود بسته شد (کد خروج {exitCode}).");
-                return false;
-            }
-            var cfg = await _api.GetConfigAsync().ConfigureAwait(false);
-            if (cfg is not null) return true;
-            await Task.Delay(500).ConfigureAwait(false);
-        }
-        WriteEngineLog("engine started but never answered the local API within 30 s");
-        _ = UploadDiagnosticsAsync("engine_unreachable");
-        ShowEngineError("موتور شروع شد ولی پاسخ نداد.");
-        return false;
     }
 
     private void SetEngineState(string text)
@@ -733,7 +678,11 @@ public partial class MainWindow : Window
             var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), LocalAppFolder);
             Directory.CreateDirectory(dir);
             var path = Path.Combine(dir, "engine.log");
-            _engineLogWriter = new StreamWriter(new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read)) { AutoFlush = true };
+            // 1.1.53: FileShare.ReadWrite — the watchdog (cmd/watchdog)
+            // appends the engine's stdout/stderr to this same file, and
+            // the UI's own log lines go here too. With FileShare.Read
+            // the first opener denied the other one a write handle.
+            _engineLogWriter = new StreamWriter(new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite)) { AutoFlush = true };
         }
         catch { /* Logging is best-effort; the app works without it. */ }
     }
@@ -1049,11 +998,15 @@ public partial class MainWindow : Window
         // a clock dropped (rapid taps, collapsed mid-animation), the panel
         // and the whole nav vanished until the next tap re-animated them.
         // Clear any stale clock and force full opacity here, every time.
+        // 1.1.53: instant switch, no storyboard. The slide mutated shared
+        // transform state on every tap while the 1 s poller reset the same
+        // panels (RestoreVisiblePanels) — during/after a UI freeze the
+        // queued taps left panels mid-animation, which read as "menus hide
+        // on tap". A tab switch must be a plain visibility change.
         shown.BeginAnimation(OpacityProperty, null);
         shown.Opacity = 1;
         BottomNav.BeginAnimation(OpacityProperty, null);
         BottomNav.Opacity = 1;
-        AnimateTabSwitch(shown);
         if (tab == "premium" || tab == "account") _ = RefreshAccountTabAsync();
         if (tab == "servers")
         {
@@ -1073,21 +1026,6 @@ public partial class MainWindow : Window
         if (tab == "home") _ = LoadAnnouncementAsync();
     }
 
-    // 1.1.51: slide-only, NO opacity animation. In 1.1.50 this set
-    // el.Opacity = 0 and animated it back to 1 with a HoldEnd clock —
-    // the base value stayed 0, so a dropped clock left the panel
-    // invisible (blank tab) until the next tap. A transform can never
-    // hide the panel.
-    private void AnimateTabSwitch(FrameworkElement el)
-    {
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        if (el.RenderTransform is TranslateTransform tt) tt.X = 24;
-        if (el.RenderTransform is TranslateTransform t2)
-            t2.BeginAnimation(TranslateTransform.XProperty, new System.Windows.Media.Animation.DoubleAnimation(24, 0, TimeSpan.FromMilliseconds(300))
-            {
-                EasingFunction = ease,
-            });
-    }
 
     // --------------------------------------------------------------- polling
     private bool _pollInFlight;
@@ -1104,7 +1042,6 @@ public partial class MainWindow : Window
             // any panel/nav that a dropped animation clock left invisible.
             if (!_engineReady)
             {
-                RestoreVisiblePanels();
                 if (DateTime.UtcNow - _lastEngineRetryUtc >= TimeSpan.FromSeconds(10))
                 {
                     _lastEngineRetryUtc = DateTime.UtcNow;
@@ -1139,9 +1076,7 @@ public partial class MainWindow : Window
                 _engineVersion = status.Version;
                 EngineErrorBar.Visibility = Visibility.Collapsed;
                 RenderStatus(status);
-                RestoreVisiblePanels();
-                var enginePid = _engineProcess is not null && !_engineProcess.HasExited ? _engineProcess.Id.ToString() : "—";
-                ProcessInfoText.Text = $"پردازش‌ها در Task Manager: Vpn5gWpf.exe (رابط کاربری، PID {Environment.ProcessId}) و vpn5g.exe (موتور، PID {enginePid}) — نسخهٔ موتور: {status.Version ?? "؟"}";
+                ProcessInfoText.Text = $"پردازش‌ها در Task Manager: Vpn5gWpf.exe (رابط کاربری، PID {Environment.ProcessId}) و vpn5g.exe (موتور، زیر نظر vpn5g-watchdog.exe) — نسخهٔ موتور: {status.Version ?? "؟"}";
             });
             if (status.Connected && !string.IsNullOrEmpty(status.ServerId))
                 _lastWorkingServerId = status.ServerId;
@@ -1155,36 +1090,6 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>
-    /// 1.1.51: safety net for the vanished-panel/nav bug. If any visible
-    /// content panel or the bottom nav ever reads Opacity &lt; 1 (a stale
-    /// HoldEnd animation clock from 1.1.50, or any future animation
-    /// hazard), clear the clock and force it fully visible. Must run on
-    /// the UI thread (or via Dispatcher.Invoke from a pool thread).
-    /// </summary>
-    private void RestoreVisiblePanels()
-    {
-        try
-        {
-            Dispatcher.Invoke(() =>
-            {
-                foreach (var panel in new FrameworkElement[] { HomeContent, ServersContent, PremiumContent, AccountContent, SettingsContent })
-                {
-                    if (panel.Visibility == Visibility.Visible && panel.Opacity < 1)
-                    {
-                        panel.BeginAnimation(OpacityProperty, null);
-                        panel.Opacity = 1;
-                    }
-                }
-                if (BottomNav.Opacity < 1)
-                {
-                    BottomNav.BeginAnimation(OpacityProperty, null);
-                    BottomNav.Opacity = 1;
-                }
-            });
-        }
-        catch { /* Window closing. */ }
-    }
 
     private void RenderStatus(StatusDto s)
     {
@@ -1264,8 +1169,9 @@ public partial class MainWindow : Window
             }
             Dispatcher.Invoke(() =>
             {
-                foreach (var s in res.Servers)
-                    UpsertServer(s, isCacheLoad: false);
+                // 1.1.53: bulk insert (AddServersBulk) — the per-row loop
+                // used to re-sort/re-group the view on every Add.
+                AddServersBulk(res.Servers);
                 _sanctionedCodes.Clear();
                 foreach (var g in res.GroupsSanctioned)
                     if (!string.IsNullOrEmpty(g.Code)) _sanctionedCodes.Add(g.Code);
@@ -2158,23 +2064,38 @@ public partial class MainWindow : Window
         if (_quitting) return;
         _quitting = true;
         Hide();
+        // 1.1.53: hard deadline — if the quit sequence below has not
+        // finished in 10 s, exit anyway. The old code could strand a
+        // hidden, windowless Vpn5gWpf.exe forever (Dispatcher.Invoke
+        // (Close) never runs when the UI thread is frozen), and the next
+        // launch then exited silently on the single-instance mutex —
+        // the "app does not come up at all" report (R1). A stuck quit
+        // must never outlive the user's patience.
+        _ = Task.Delay(TimeSpan.FromSeconds(10)).ContinueWith(_ =>
+        {
+            if (!_quitCompleted) Environment.Exit(0);
+        });
         _ = Task.Run(async () =>
         {
-            // 1.1.51: ALWAYS ask the engine to quit — in 1.1.50 this was
-            // skipped when the engine was adopted (_engineOwned == false),
-            // so closing the window left an orphaned vpn5g.exe running
-            // with no window and no tray icon: invisible in Task Manager's
-            // Apps list, holding the port, and blocking the next launch
-            // (the new engine exits at once on the single-instance guard).
-            // An adopted engine belongs to this UI and nothing else.
+            // 1.1.53: the engine is supervised by the watchdog now.
+            // POST /api/quit makes the engine exit 0, and the watchdog
+            // exits on that clean exit by itself — it must NOT be killed
+            // first, or the engine would just be restarted. Kill order
+            // on the fallback path is watchdog FIRST, then the engine:
+            // killing the engine while the watchdog lives makes the
+            // watchdog restart it, which is exactly the old orphan loop.
             try { await _api.QuitAsync().ConfigureAwait(false); } catch { }
             try { await Task.Delay(800).ConfigureAwait(false); } catch { }
-            // Fallback: if the port still answers, kill by name so no
-            // orphan survives a failed /api/quit.
             try
             {
-                if (await _api.GetConfigAsync().ConfigureAwait(false) is not null)
+                if (await _api.GetConfigFastAsync().ConfigureAwait(false) is not null)
                 {
+                    foreach (var p in Process.GetProcessesByName("vpn5g-watchdog"))
+                    {
+                        try { p.Kill(); } catch { }
+                        p.Dispose();
+                    }
+                    await Task.Delay(500).ConfigureAwait(false);
                     foreach (var p in Process.GetProcessesByName("vpn5g"))
                     {
                         try { p.Kill(); } catch { }
@@ -2183,6 +2104,7 @@ public partial class MainWindow : Window
                 }
             }
             catch { }
+            _quitCompleted = true;
             Dispatcher.Invoke(() => Close());
         });
     }

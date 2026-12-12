@@ -402,6 +402,21 @@ public sealed class ApiClient : IDisposable
     public Task<ConfigDto?> GetConfigAsync(CancellationToken ct = default)
         => GetAsync<ConfigDto>("/api/config", ct);
 
+    /// <summary>
+    /// 1.1.53: the engine probe used by every retry loop. The shared
+    /// HttpClient times out after 8 s, so a hung engine (accepts the
+    /// connection, never answers) made each poll of a retry loop cost
+    /// 8 s — the 1.1.52 replace/kill loops could run ~8 minutes. The
+    /// 2 s probe bounds every loop; the watchdog (not the UI) owns the
+    /// slow recovery work.
+    /// </summary>
+    public async Task<ConfigDto?> GetConfigFastAsync(CancellationToken ct = default)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(TimeSpan.FromSeconds(2));
+        return await GetAsync<ConfigDto>("/api/config", cts.Token).ConfigureAwait(false);
+    }
+
     public Task<ServersDto?> GetServersAsync(CancellationToken ct = default)
         => GetAsync<ServersDto>("/api/servers", ct);
 
