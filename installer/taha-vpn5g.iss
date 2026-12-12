@@ -220,7 +220,7 @@ Source: "staging-{#Arch}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdi
 ; 1.1.50: the tray icon loads a loose icon.ico next to the exe
 ; (GetTrayIcon), so it must ship with the app — not just as the
 ; embedded assembly icon.
-Source: "staging\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "staging-{#Arch}\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
 ; Footer icons (extracted at setup time, shown on every wizard page).
 Source: "icons\telegram.png"; DestDir: "{tmp}"; Flags: dontcopy
 Source: "icons\globe.png"; DestDir: "{tmp}"; Flags: dontcopy

@@ -346,16 +346,36 @@ public partial class MainWindow : Window
     /// an O(n^2)-ish storm on the dispatcher thread that froze the
     /// window for seconds (the "app hangs, menus hide" report: a frozen
     /// window does not repaint, and queued taps fire all at once when
-    /// the thread frees). DeferRefresh() makes the whole batch cost a
-    /// single sort/group pass. Every list load goes through here.
+    /// the thread frees). NOTE: view.DeferRefresh() cannot be used
+    /// here — with GroupDescriptions set, ListCollectionView throws
+    /// InvalidOperationException ("Cannot change or check the contents
+    /// or Current position of CollectionView while Refresh is being
+    /// deferred") on the first Add (proven in CI run 48979397029,
+    /// wpf-crash.log). Instead the sort/group/filter are lifted for
+    /// the batch (each Add is then a plain append) and restored after,
+    /// which costs a single sort/group pass. Every list load goes
+    /// through here.
     /// </summary>
     private void AddServersBulk(IEnumerable<ServerDto> list)
     {
         var view = CollectionViewSource.GetDefaultView(_servers);
-        using (view.DeferRefresh())
+        var sorts = view.SortDescriptions.ToList();
+        var groups = view.GroupDescriptions.ToList();
+        var filter = view.Filter;
+        view.SortDescriptions.Clear();
+        view.GroupDescriptions.Clear();
+        view.Filter = null;
+        try
         {
             foreach (var s in list)
                 UpsertServer(s, isCacheLoad: false);
+        }
+        finally
+        {
+            foreach (var sd in sorts) view.SortDescriptions.Add(sd);
+            foreach (var gd in groups) view.GroupDescriptions.Add(gd);
+            view.Filter = filter;
+            view.Refresh();
         }
     }
 
@@ -408,27 +428,25 @@ public partial class MainWindow : Window
                 });
             }
             if (list.Count == 0) return;
+            // 1.1.53: observable proof the bundled list loaded — a tiny
+            // status file support (and the CI bundled-list gate) can
+            // read even when the engine is down and the window cannot be
+            // inspected. Written BEFORE the UI insert so a UI-side
+            // failure can never hide that the list itself loaded.
+            try
+            {
+                var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TAHA VPN 5G");
+                Directory.CreateDirectory(dir);
+                File.WriteAllText(Path.Combine(dir, "bundled-list.json"),
+                    JsonSerializer.Serialize(new { count = list.Count, loadedAt = DateTime.UtcNow.ToString("o"), version = AppVersion }));
+            }
+            catch { }
             Dispatcher.Invoke(() =>
             {
                 AddServersBulk(list);
                 _serversLoaded = true;
                 ServersCountText.Text = $"{_servers.Count} سرور (لیست داخلی) — در حال بروزرسانی…";
                 UpdateEmptyState(null);
-            });
-            // 1.1.53: observable proof the bundled list loaded — a tiny
-            // status file support (and the CI bundled-list gate) can
-            // read even when the engine is down and the window cannot be
-            // inspected. Written off-thread; never blocks the UI.
-            _ = Task.Run(() =>
-            {
-                try
-                {
-                    var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TAHA VPN 5G");
-                    Directory.CreateDirectory(dir);
-                    File.WriteAllText(Path.Combine(dir, "bundled-list.json"),
-                        JsonSerializer.Serialize(new { count = list.Count, loadedAt = DateTime.UtcNow.ToString("o"), version = AppVersion }));
-                }
-                catch { }
             });
         }
         catch
@@ -1171,11 +1189,11 @@ public partial class MainWindow : Window
             {
                 // 1.1.53: bulk insert (AddServersBulk) — the per-row loop
                 // used to re-sort/re-group the view on every Add.
-                AddServersBulk(res.Servers);
+                AddServersBulk(res.Servers ?? new List<ServerDto>());
                 _sanctionedCodes.Clear();
-                foreach (var g in res.GroupsSanctioned)
+                foreach (var g in res.GroupsSanctioned ?? new List<CountryGroupDto>())
                     if (!string.IsNullOrEmpty(g.Code)) _sanctionedCodes.Add(g.Code);
-                if (res.Groups.Count > 0)
+                if (res.Groups is { Count: > 0 })
                 {
                     _safeModeCountries = res.Groups;
                     if (SafeModeCountryCombo.ItemsSource is null)
