@@ -57,7 +57,7 @@ const (
 // /api/config. Baked in at build time:
 //
 //	-ldflags "-X main.engineVersion=v1.1.53"
-var engineVersion = "v1.1.53"
+var engineVersion = "v1.1.54"
 
 var httpClient = &http.Client{Timeout: healthTimeout}
 

@@ -2,7 +2,7 @@ name: Build Windows
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, 'v*']
     tags: ['v*']
   workflow_dispatch:
 
@@ -59,6 +59,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Gate — ad must be an in-window overlay, never a separate window
+        shell: pwsh
+        run: |
+          # 1.1.54: the ad was a separate draggable top-level Window
+          # (AdWindow). It must stay an overlay inside MainWindow.
+          if (Test-Path dotnet-ui/Vpn5gWpf/AdWindow.xaml) { throw "AD GATE FAILED: AdWindow.xaml exists — ad must be an in-window overlay" }
+          $hits = Select-String -Path dotnet-ui/Vpn5gWpf/*.cs -Pattern 'new AdWindow|ShowDialog' -SimpleMatch:$false
+          if ($hits) { throw "AD GATE FAILED: separate ad window code found: $hits" }
+          $xaml = Get-Content dotnet-ui/Vpn5gWpf/MainWindow.xaml -Raw
+          if ($xaml -notmatch 'AdOverlay') { throw "AD GATE FAILED: AdOverlay missing from MainWindow.xaml" }
+          if ($xaml -notmatch 'IsSynchronizedWithCurrentItem="False"') { throw "MENU GATE FAILED: ServersList current-item sync is on — a view refresh auto-selects a server and jumps tabs" }
+          Write-Host "Ad/menu gates passed: overlay only, no current-item sync."
       - name: Set up .NET 8
         uses: actions/setup-dotnet@v4
         with:
@@ -573,6 +585,12 @@ jobs:
             if ($null -eq $bundled) { throw "BUNDLED-LIST GATE FAILED: bundled-list.json never appeared within 30 s" }
             Write-Host "bundled-list.json: count=$($bundled.count), version=$($bundled.version)"
             if ([int]$bundled.count -lt 1) { throw "BUNDLED-LIST GATE FAILED: bundled list is empty (count=$($bundled.count))" }
+            # 1.1.54: parsed count alone proved nothing — 1.1.53 passed
+            # this gate while the UI collection held 1 row and the user
+            # saw no servers. The rows must be IN the collection and
+            # VISIBLE through the grouped/filtered view.
+            if ([int]$bundled.uiCount -lt [int]$bundled.count) { throw "BUNDLED-LIST GATE FAILED: parsed=$($bundled.count) but UI collection=$($bundled.uiCount)" }
+            if ([int]$bundled.visibleCount -lt [int]$bundled.count) { throw "BUNDLED-LIST GATE FAILED: parsed=$($bundled.count) but visible=$($bundled.visibleCount)" }
             if (Get-Process vpn5g -ErrorAction SilentlyContinue) { throw "BUNDLED-LIST GATE FAILED: an engine is running — the gate must run with no engine" }
             if (Get-Process vpn5g-watchdog -ErrorAction SilentlyContinue) { throw "BUNDLED-LIST GATE FAILED: a watchdog is running — the gate must run with no supervision" }
             Write-Host "Bundled-list gate passed: $($bundled.count) servers shown with no engine."
@@ -582,4 +600,46 @@ jobs:
               if (-not $ui.WaitForExit(15000)) { Stop-Process -Id $ui.Id -Force }
             }
             Rename-Item -Path ".\app\vpn5g-watchdog.exe.bak" -NewName "vpn5g-watchdog.exe" -ErrorAction SilentlyContinue
+          }
+
+      - name: UI self-test gate — tabs keep nav, servers visible, ad is overlay
+        shell: pwsh
+        run: |
+          # 1.1.54: launch with VPN5G_UI_SELFTEST=1; the UI clicks
+          # through every tab, shows/closes the ad overlay, and logs
+          # ui-status.log.jsonl. Assert: nav visible on every tab,
+          # servers visible, exactly ONE top-level window while the
+          # ad is shown (overlay, not a separate draggable window).
+          $cacheDir = Join-Path $env:LOCALAPPDATA "TAHA VPN 5G"
+          $env:VPN5G_UI_SELFTEST = "1"
+          $ui = Start-Process -FilePath ".\app\Vpn5gWpf.exe" -PassThru
+          try {
+            $log = Join-Path $cacheDir "ui-status.log.jsonl"
+            $done = $false
+            for ($i = 0; $i -lt 60; $i++) {
+              if ((Test-Path $log) -and ((Get-Content $log -Raw) -match 'selftest:done')) { $done = $true; break }
+              Start-Sleep -Seconds 1
+              $ui.Refresh()
+              if ($ui.HasExited) { throw "UI SELFTEST GATE FAILED: UI exited early (exit code $($ui.ExitCode))" }
+            }
+            if (-not $done) { throw "UI SELFTEST GATE FAILED: selftest:done never appeared" }
+            $rows = Get-Content $log | ForEach-Object { $_ | ConvertFrom-Json }
+            foreach ($tab in @("servers","premium","account","settings","home")) {
+              $row = $rows | Where-Object { $_.where -eq "selftest:$tab" } | Select-Object -Last 1
+              if ($null -eq $row) { throw "UI SELFTEST GATE FAILED: no status row for tab $tab" }
+              if (-not $row.navVisible) { throw "UI SELFTEST GATE FAILED: bottom nav hidden on tab $tab" }
+            }
+            $serversRow = $rows | Where-Object { $_.where -eq "selftest:servers" } | Select-Object -Last 1
+            if ([int]$serversRow.visible -lt 1) { throw "UI SELFTEST GATE FAILED: no visible servers on servers tab (visible=$($serversRow.visible))" }
+            $adRow = $rows | Where-Object { $_.where -eq "selftest:ad-shown" } | Select-Object -Last 1
+            if ($null -eq $adRow) { throw "UI SELFTEST GATE FAILED: ad overlay never shown" }
+            if (-not $adRow.adOverlay) { throw "UI SELFTEST GATE FAILED: ad overlay not visible when shown" }
+            if ([int]$adRow.windows -ne 1) { throw "UI SELFTEST GATE FAILED: $($adRow.windows) top-level windows while ad shown — ad must be an overlay" }
+            Write-Host "UI self-test gate passed: nav visible on all tabs, $($serversRow.visible) servers visible, ad overlay in 1 window."
+          } finally {
+            Remove-Item Env:VPN5G_UI_SELFTEST -ErrorAction SilentlyContinue
+            if ($ui -and -not $ui.HasExited) {
+              $ui.CloseMainWindow() | Out-Null
+              if (-not $ui.WaitForExit(15000)) { Stop-Process -Id $ui.Id -Force }
+            }
           }

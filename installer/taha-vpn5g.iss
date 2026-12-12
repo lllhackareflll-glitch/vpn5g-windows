@@ -52,7 +52,7 @@
 ;
 ; This file must stay UTF-8 with BOM so the Persian text survives.
 
-#define AppVersion "1.1.53"
+#define AppVersion "1.1.54"
 #define AppName "TAHA VPN 5G"
 #define ExtensionID "piknplkcmlhcmpngpjobbcflldoeailb"
 #ifndef Arch
@@ -116,7 +116,11 @@ SolidCompression=yes
 ; never reached the install step. The portable ZIP (1.1.52) kills
 ; non-answering orphans on launch, so running it once unblocks the
 ; installer.
-SetupMutex=TAHA VPN 5G Single Instance
+; 1.1.54: NO SetupMutex. It made setup REFUSE to install while the
+; old app/engine was running, so an upgrade over a running old version
+; silently never happened and the user kept seeing the old broken UI.
+; PrepareToInstall below now closes the running app itself (watchdog
+; first, then engine, then UI) and the install always proceeds.
 VersionInfoVersion={#AppVersion}
 VersionInfoDescription=TAHA VPN 5G — نصب‌کننده ویندوز
 VersionInfoProductName={#AppName}
@@ -514,6 +518,27 @@ begin
     '  "allowed_origins": ["chrome-extension://' + ExtensionID + '/"]' + #13#10 +
     '}';
   SaveStringToFile(ManifestPath, Json, False);
+end;
+
+{ 1.1.54: close any running copy before installing, in watchdog ->
+  engine -> UI order (killing the engine while the watchdog lives
+  makes it restart the engine). Upgrading over a running old version
+  must replace it, never refuse and never leave the old UI in front. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  Exec(ExpandConstant('{sys}\curl.exe'),
+    '-s -m 5 -X POST http://127.0.0.1:17890/api/quit',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM vpn5g-watchdog.exe',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM vpn5g.exe',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM Vpn5gWpf.exe',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(1000);
+  Result := '';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

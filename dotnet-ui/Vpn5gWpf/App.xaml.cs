@@ -66,11 +66,17 @@ public partial class App : System.Windows.Application
         _mutex = new Mutex(initiallyOwned: false, name: MutexName, createdNew: out var createdNew);
         if (!TryAcquireSingleInstance())
         {
-            // Another live instance owns it. If that instance has no
-            // window it is a zombie: kill it and try once more.
-            if (ReapZombieInstance() && TryAcquireSingleInstance())
+            // Another live instance owns it. 1.1.54: if that instance is
+            // an OLDER version (upgrade installed/portable-copied while
+            // the old UI was still running), kill it and take over —
+            // bringing the old window to front made the new version
+            // look identical to the old broken one (no servers, menus
+            // hiding, zero diagnostics from the new code). A windowless
+            // zombie is reaped the same way. Only a same/newer version
+            // with a real window is brought to front.
+            if ((KillOlderInstance() || ReapZombieInstance()) && TryAcquireSingleInstance())
             {
-                LogLine("Reaped a windowless zombie Vpn5gWpf.exe and took over the single-instance mutex.");
+                LogLine("Took over the single-instance mutex from an older/zombie Vpn5gWpf.exe.");
             }
             else
             {
@@ -129,6 +135,42 @@ public partial class App : System.Windows.Application
                 catch { }
                 finally { p.Dispose(); }
                 return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    /// <summary>
+    /// Kill a previous Vpn5gWpf.exe whose file version is older than
+    /// this process. True when one was found and killed.
+    /// </summary>
+    private static bool KillOlderInstance()
+    {
+        try
+        {
+            var me = Process.GetCurrentProcess();
+            var myVersion = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
+            foreach (var p in Process.GetProcessesByName(me.ProcessName))
+            {
+                if (p.Id == me.Id) { p.Dispose(); continue; }
+                try
+                {
+                    var path = p.MainModule?.FileName;
+                    if (string.IsNullOrEmpty(path)) { p.Dispose(); continue; }
+                    var fv = FileVersionInfo.GetVersionInfo(path);
+                    var other = new Version(fv.FileMajorPart, fv.FileMinorPart, fv.FileBuildPart);
+                    if (myVersion is not null && other < new Version(myVersion.Major, myVersion.Minor, myVersion.Build))
+                    {
+                        LogLine($"Killing older Vpn5gWpf.exe (pid {p.Id}, version {other}) so v{myVersion} can start.");
+                        p.Kill();
+                        p.WaitForExit(3000);
+                        p.Dispose();
+                        return true;
+                    }
+                }
+                catch { }
+                p.Dispose();
             }
         }
         catch { }

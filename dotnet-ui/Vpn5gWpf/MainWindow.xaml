@@ -86,7 +86,7 @@
         </TextBlock>
       </StackPanel>
       <Button x:Name="BellButton" Grid.Column="1" Content="🔔" FontSize="16" Style="{StaticResource NeuGhostButtonStyle}" Click="BellButton_Click" ToolTip="اعلان‌ها"/>
-      <TextBlock x:Name="VersionText" Grid.Column="2" Text="v1.1.53" FontSize="12" Foreground="{StaticResource NeuMutedBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+      <TextBlock x:Name="VersionText" Grid.Column="2" Text="v1.1.54" FontSize="12" Foreground="{StaticResource NeuMutedBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
     </Grid>
 
     <!-- Announcement bar -->
@@ -236,7 +236,14 @@
               <Button x:Name="RecommendedConnectButton" Grid.Column="1" Content="اتصال" Style="{StaticResource NeuPrimaryButtonStyle}" VerticalAlignment="Center" Click="RecommendedConnectButton_Click"/>
             </Grid>
           </Border>
+          <!-- 1.1.54: IsSynchronizedWithCurrentItem=False — with sync on, a
+                   view Refresh moves the current item to the first server,
+                   the ListBox "selects" it without a tap, and
+                   SelectionChanged fires a connect + SwitchTab("home") +
+                   possibly the ad: clicking «سرورها» made panels/menus
+                   vanish. Selection must mean a real tap only. -->
           <ListBox x:Name="ServersList" Grid.Row="6" Margin="0,8,0,0" Background="Transparent" BorderThickness="0"
+                   IsSynchronizedWithCurrentItem="False"
                    ItemContainerStyle="{StaticResource NeuServerRowStyle}" SelectionChanged="ServersList_SelectionChanged"
                    ScrollViewer.HorizontalScrollBarVisibility="Disabled">
             <ListBox.GroupStyle>
@@ -528,5 +535,31 @@
       </Grid>
     </Border>
   </Grid>
+      <!-- 1.1.54: in-window ad overlay. The ad used to be a separate
+         top-level Window (AdWindow) with a title bar — it appeared
+         detached from the app and could be dragged anywhere on screen
+         (Aref's report). Like Android, the ad now lives INSIDE the
+         main window: fixed, centered, scrim behind it, X to close. -->
+    <Grid x:Name="AdOverlay" Visibility="Collapsed" Panel.ZIndex="50">
+      <Rectangle Fill="#B3000000"/>
+      <Border Style="{StaticResource NeuCardStyle}" Width="400" MaxHeight="560"
+              HorizontalAlignment="Center" VerticalAlignment="Center" Margin="24">
+        <Grid>
+          <StackPanel>
+            <Image x:Name="AdImage" MaxHeight="240" Stretch="Uniform" Visibility="Collapsed" Margin="0,0,0,12"/>
+            <TextBlock x:Name="AdText" TextWrapping="Wrap" FontSize="15" Foreground="{StaticResource NeuTextBrush}"/>
+            <Button x:Name="AdOpenButton" Content="باز کردن لینک" Style="{StaticResource NeuGhostButtonStyle}"
+                    HorizontalAlignment="Center" Margin="0,12,0,0" Visibility="Collapsed" Click="AdOpenButton_Click"/>
+            <TextBlock Margin="0,16,0,0" HorizontalAlignment="Center" FontSize="14" Foreground="{StaticResource NeuMutedBrush}">
+              <Run Text="شروع اتصال تا "/><Run x:Name="AdCount" Text="10" FontWeight="Bold" Foreground="{StaticResource AccentTealBrush}"/><Run Text=" ثانیه…"/>
+            </TextBlock>
+            <TextBlock Text="برای اتصال، تبلیغ را کامل ببینید." HorizontalAlignment="Center" FontSize="12"
+                       Foreground="{StaticResource NeuMutedBrush}" Margin="0,4,0,0"/>
+          </StackPanel>
+          <Button x:Name="AdCloseButton" Content="✕" Style="{StaticResource NeuGhostButtonStyle}"
+                  HorizontalAlignment="Right" VerticalAlignment="Top" Click="AdCloseButton_Click"/>
+        </Grid>
+      </Border>
+    </Grid>
   </Grid>
 </Window>

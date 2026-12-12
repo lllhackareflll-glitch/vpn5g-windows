@@ -46,7 +46,7 @@ public partial class MainWindow : Window
     private string? _engineVersion;
 
     private StatusDto? _status;
-    private readonly ObservableCollection<ServerDto> _servers = new();
+    private readonly RangeObservableCollection<ServerDto> _servers = new();
     private readonly Dictionary<string, ServerDto> _serverById = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ServerDto> _serverByUri = new(StringComparer.Ordinal);
     private bool _serversLoaded;
@@ -87,7 +87,7 @@ public partial class MainWindow : Window
         get
         {
             var v = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
-            return v is null ? "1.1.53" : $"{v.Major}.{v.Minor}.{v.Build}";
+            return v is null ? "1.1.54" : $"{v.Major}.{v.Minor}.{v.Build}";
         }
     }
 
@@ -162,7 +162,17 @@ public partial class MainWindow : Window
             // minutes-long R2 case) left zero rows from the real PC.
             _ = Task.Run(async () =>
             {
-                await Task.Delay(TimeSpan.FromSeconds(15)).ConfigureAwait(false);
+                await Task.Delay(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                if (_quitting || _earlyDiagnosticsDone) return;
+                var visible = -1;
+                try { Dispatcher.Invoke(() => visible = VisibleServerCount()); } catch { }
+                if (visible <= 0)
+                {
+                    _earlyDiagnosticsDone = true;
+                    await UploadDiagnosticsAsync("no_visible_servers").ConfigureAwait(false);
+                    return;
+                }
+                await Task.Delay(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
                 if (_quitting || _engineReady || _earlyDiagnosticsDone) return;
                 _earlyDiagnosticsDone = true;
                 await UploadDiagnosticsAsync("engine_unreachable").ConfigureAwait(false);
@@ -177,6 +187,9 @@ public partial class MainWindow : Window
             await LoadProfileLinksAsync();
             await LoadAnnouncementAsync();
             await MaybeShowStartupGiftAdAsync();
+            WriteUiStatus("loaded");
+            if (Environment.GetEnvironmentVariable("VPN5G_UI_SELFTEST") == "1")
+                _ = RunUiSelfTestAsync();
         };
         Closing += MainWindow_Closing;
         Closed += (_, _) =>
@@ -288,11 +301,13 @@ public partial class MainWindow : Window
     /// (English or Persian), flag code and protocol.
     /// </summary>
     private string _serverSection = "free";
+    private bool _showAllServers;
     private readonly HashSet<string> _sanctionedCodes = new(StringComparer.OrdinalIgnoreCase);
 
     private bool FilterServer(object item)
     {
         if (item is not ServerDto s) return false;
+        if (_showAllServers) return true;
         var sectionOk = _serverSection switch
         {
             "special" => !(s.Free),
@@ -313,6 +328,7 @@ public partial class MainWindow : Window
     {
         if (sender is not System.Windows.Controls.Button b || b.Tag is not string section) return;
         _serverSection = section;
+        _showAllServers = false;
         FreeTabButton.Style = section == "free" ? (Style)FindResource("NeuPrimaryButtonStyle") : (Style)FindResource("NeuGhostButtonStyle");
         SpecialTabButton.Style = section == "special" ? (Style)FindResource("NeuPrimaryButtonStyle") : (Style)FindResource("NeuGhostButtonStyle");
         SanctionedTabButton.Style = section == "sanctioned" ? (Style)FindResource("NeuPrimaryButtonStyle") : (Style)FindResource("NeuGhostButtonStyle");
@@ -333,50 +349,104 @@ public partial class MainWindow : Window
             if (list is null) return;
             Dispatcher.Invoke(() => AddServersBulk(list));
         }
-        catch
+        catch (Exception ex)
         {
-            // Corrupt cache: ignore and start empty; the engine fetch repopulates.
+            // Corrupt cache: ignore; the bundled list + engine fetch
+            // repopulate. Logged, never silent (1.1.54).
+            WriteEngineLog($"server cache load failed: {ex.GetType().Name}: {ex.Message}");
         }
     }
 
     /// <summary>
-    /// 1.1.53: bulk insert for the server list. Adding ~3,000 rows one
-    /// by one to an ObservableCollection bound to a grouped + sorted
-    /// CollectionView re-sorts and re-groups the view on EVERY Add —
-    /// an O(n^2)-ish storm on the dispatcher thread that froze the
-    /// window for seconds (the "app hangs, menus hide" report: a frozen
-    /// window does not repaint, and queued taps fire all at once when
-    /// the thread frees). NOTE: view.DeferRefresh() cannot be used
-    /// here — with GroupDescriptions set, ListCollectionView throws
-    /// InvalidOperationException ("Cannot change or check the contents
-    /// or Current position of CollectionView while Refresh is being
-    /// deferred") on the first Add (proven in CI run 48979397029,
-    /// wpf-crash.log). Instead the sort/group/filter are lifted for
-    /// the batch (each Add is then a plain append) and restored after,
-    /// which costs a single sort/group pass. Every list load goes
-    /// through here.
+    /// 1.1.54: bulk insert for the server list — ONE Reset notification
+    /// for the whole batch, and the grouped/sorted/filtered view's
+    /// descriptions are NEVER mutated. History: per-row Add re-sorted
+    /// and re-grouped on every row (freeze); DeferRefresh threw on the
+    /// grouped view (CI 48979397029); lifting sort/group/filter for the
+    /// batch (1.1.53) still left the list empty on the real PC and in
+    /// CI diagnostics (servers_count=1 in every 1.1.53 CI row) — the
+    /// failure was swallowed by a catch-all, so nobody saw it. Now:
+    /// merges mutate existing rows in place, new rows go into the
+    /// underlying list silently, one Reset makes the view do a single
+    /// sort/group/filter pass, and any failure is LOGGED, never silent.
     /// </summary>
     private void AddServersBulk(IEnumerable<ServerDto> list)
     {
+        var fresh = new List<ServerDto>();
+        foreach (var s in list)
+        {
+            if (TryMergeServer(s)) continue;
+            fresh.Add(s);
+            if (!string.IsNullOrEmpty(s.Id)) _serverById[s.Id] = s;
+            if (!string.IsNullOrEmpty(s.Uri)) _serverByUri[s.Uri] = s;
+        }
+        if (fresh.Count > 0) _servers.AddRange(fresh);
+        // Merged rows changed Free/Allowed/GroupKey in place; the view
+        // is not live-grouping/live-filtering, so one Refresh re-applies
+        // section filter + grouping to the merged state.
+        try { CollectionViewSource.GetDefaultView(_servers).Refresh(); }
+        catch (Exception ex) { WriteEngineLog($"server view refresh failed: {ex.GetType().Name}: {ex.Message}"); }
+        EnsureServersVisible();
+    }
+
+    /// <summary>
+    /// 1.1.54 fail-visible guarantee: if rows exist but the view shows
+    /// none (section filter, search text, or a broken view), the list
+    /// must still show servers — never a silent empty page. First drop
+    /// the section/search filter; if the view still shows nothing,
+    /// detach it and bind the raw collection.
+    /// </summary>
+    private void EnsureServersVisible()
+    {
+        if (_servers.Count == 0) return;
         var view = CollectionViewSource.GetDefaultView(_servers);
-        var sorts = view.SortDescriptions.ToList();
-        var groups = view.GroupDescriptions.ToList();
-        var filter = view.Filter;
-        view.SortDescriptions.Clear();
-        view.GroupDescriptions.Clear();
-        view.Filter = null;
+        int visible;
+        try { visible = view.Cast<object>().Count(); } catch { visible = -1; }
+        if (visible > 0) return;
+        WriteEngineLog($"servers hidden by view (total={_servers.Count}, visible={visible}, section={_serverSection}) — forcing visible");
+        _showAllServers = true;
+        try { view.Refresh(); visible = view.Cast<object>().Count(); } catch { visible = -1; }
+        if (visible > 0) return;
+        // Last resort: no view at all. A plain list of every server
+        // beats an empty page every time.
+        ServersList.ItemsSource = _servers;
+        WriteEngineLog("server view detached — showing raw collection");
+    }
+
+    private int VisibleServerCount()
+    {
         try
         {
-            foreach (var s in list)
-                UpsertServer(s, isCacheLoad: false);
+            if (ReferenceEquals(ServersList.ItemsSource, _servers)) return _servers.Count;
+            return CollectionViewSource.GetDefaultView(_servers).Cast<object>().Count();
         }
-        finally
+        catch { return -1; }
+    }
+
+    /// <summary>Observable UI state for CI gates + support (1.1.54).</summary>
+    private void WriteUiStatus(string where)
+    {
+        try
         {
-            foreach (var sd in sorts) view.SortDescriptions.Add(sd);
-            foreach (var gd in groups) view.GroupDescriptions.Add(gd);
-            view.Filter = filter;
-            view.Refresh();
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), LocalAppFolder);
+            Directory.CreateDirectory(dir);
+            var json = JsonSerializer.Serialize(new
+            {
+                where,
+                version = AppVersion,
+                tab = _currentTab,
+                section = _serverSection,
+                servers = _servers.Count,
+                visible = VisibleServerCount(),
+                navVisible = BottomNav.Visibility == Visibility.Visible && BottomNav.Opacity > 0.99,
+                windows = System.Windows.Application.Current?.Windows.Cast<System.Windows.Window>().Count(w => w is not LanguagePickerWindow) ?? -1,
+                adOverlay = AdOverlay.Visibility == Visibility.Visible,
+                at = DateTime.UtcNow.ToString("o"),
+            });
+            File.WriteAllText(Path.Combine(dir, "ui-status.json"), json);
+            File.AppendAllText(Path.Combine(dir, "ui-status.log.jsonl"), json + "\n");
         }
+        catch { }
     }
 
     /// <summary>
@@ -400,7 +470,11 @@ public partial class MainWindow : Window
         {
             using var stream = System.Reflection.Assembly.GetExecutingAssembly()
                 .GetManifestResourceStream("bundled-servers.json");
-            if (stream is null) return;
+            if (stream is null)
+            {
+                WriteEngineLog("bundled-servers.json resource MISSING from the UI assembly");
+                return;
+            }
             using var doc = await JsonDocument.ParseAsync(stream).ConfigureAwait(false);
             var list = new List<ServerDto>();
             foreach (var el in doc.RootElement.EnumerateArray())
@@ -427,32 +501,42 @@ public partial class MainWindow : Window
                     Allowed = true,
                 });
             }
-            if (list.Count == 0) return;
-            // 1.1.53: observable proof the bundled list loaded — a tiny
-            // status file support (and the CI bundled-list gate) can
-            // read even when the engine is down and the window cannot be
-            // inspected. Written BEFORE the UI insert so a UI-side
-            // failure can never hide that the list itself loaded.
-            try
+            if (list.Count == 0)
             {
-                var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TAHA VPN 5G");
-                Directory.CreateDirectory(dir);
-                File.WriteAllText(Path.Combine(dir, "bundled-list.json"),
-                    JsonSerializer.Serialize(new { count = list.Count, loadedAt = DateTime.UtcNow.ToString("o"), version = AppVersion }));
+                WriteEngineLog("bundled server list parsed to ZERO entries");
+                return;
             }
-            catch { }
             Dispatcher.Invoke(() =>
             {
                 AddServersBulk(list);
                 _serversLoaded = true;
-                ServersCountText.Text = $"{_servers.Count} سرور (لیست داخلی) — در حال بروزرسانی…";
+                ServersCountText.Text = $"{VisibleServerCount()} سرور (لیست داخلی) — در حال بروزرسانی…";
                 UpdateEmptyState(null);
+                WriteUiStatus("bundled");
             });
+            // 1.1.54: observable proof AFTER the insert — parsed count,
+            // collection count and VISIBLE count. The 1.1.53 gate only
+            // checked the parsed count written before the insert, so it
+            // passed while the list itself stayed empty (CI diagnostics
+            // servers_count=1, and no servers on Aref's PC).
+            try
+            {
+                var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TAHA VPN 5G");
+                Directory.CreateDirectory(dir);
+                int ui = 0, visible = -1;
+                Dispatcher.Invoke(() => { ui = _servers.Count; visible = VisibleServerCount(); });
+                File.WriteAllText(Path.Combine(dir, "bundled-list.json"),
+                    JsonSerializer.Serialize(new { count = list.Count, uiCount = ui, visibleCount = visible, loadedAt = DateTime.UtcNow.ToString("o"), version = AppVersion }));
+                WriteEngineLog($"bundled list loaded: parsed={list.Count} ui={ui} visible={visible}");
+            }
+            catch (Exception ex) { WriteEngineLog($"bundled status write failed: {ex.GetType().Name}: {ex.Message}"); }
         }
-        catch
+        catch (Exception ex)
         {
-            // No bundled list (or a bad one): the engine fetch is the
-            // fallback, exactly as in 1.1.52.
+            // 1.1.54: NEVER swallow this silently again — a silent catch
+            // here is why three releases shipped an empty list with no
+            // evidence. Log it where diagnostics can see it.
+            WriteEngineLog($"bundled list load FAILED: {ex.GetType().Name}: {ex.Message}");
         }
     }
 
@@ -743,6 +827,7 @@ public partial class MainWindow : Window
             // after the failure), the row still exists on disk for the
             // next launch to re-send. A fire-and-forget call runs this
             // synchronous prefix immediately, before its first await.
+            WriteEngineLog($"diagnostics state: reason={reason} servers={_servers.Count} tab={_currentTab} section={_serverSection}");
             SavePendingDiagnostics(ApiClient.BuildDiagnosticsJson(reason, AppVersion, null, null,
                 _servers.Count, 0, 0, null, ReadEngineLogTail()));
             string? engineVersion = null;
@@ -1023,8 +1108,14 @@ public partial class MainWindow : Window
         // on tap". A tab switch must be a plain visibility change.
         shown.BeginAnimation(OpacityProperty, null);
         shown.Opacity = 1;
+        shown.Visibility = Visibility.Visible;
+        // 1.1.54: the bottom nav can NEVER hide — force visibility,
+        // opacity and an identity transform on every tab switch.
         BottomNav.BeginAnimation(OpacityProperty, null);
         BottomNav.Opacity = 1;
+        BottomNav.Visibility = Visibility.Visible;
+        BottomNav.RenderTransform = new TranslateTransform(0, 0);
+        WriteUiStatus("tab:" + tab);
         if (tab == "premium" || tab == "account") _ = RefreshAccountTabAsync();
         if (tab == "servers")
         {
@@ -1033,7 +1124,7 @@ public partial class MainWindow : Window
             // dispatcher queue so nothing in it can delay the paint.
             // And the page is never blank while loading: show the state
             // immediately when the list is still empty.
-            if (_servers.Count == 0)
+            if (VisibleServerCount() <= 0)
             {
                 EmptyState.Visibility = Visibility.Visible;
                 EmptyStateText.Text = AppStrings.Get("empty_loading");
@@ -1224,34 +1315,34 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// Merge, never replace: a server already in the list keeps its row
-    /// (fresh ping / free / allowed overwrite in place via INPC); a new
-    /// server is appended; nothing is ever removed by a refresh.
+    /// (fresh ping / free / allowed overwrite in place via INPC).
+    /// Returns true when merged; false when the caller must add it as a
+    /// new row (AddServersBulk batches those into one Reset).
     /// </summary>
-    private void UpsertServer(ServerDto fresh, bool isCacheLoad)
+    private bool TryMergeServer(ServerDto fresh)
     {
         ServerDto? existing = null;
         if (!string.IsNullOrEmpty(fresh.Id) && _serverById.TryGetValue(fresh.Id, out var byId))
             existing = byId;
         else if (!string.IsNullOrEmpty(fresh.Uri) && _serverByUri.TryGetValue(fresh.Uri, out var byUri))
             existing = byUri;
-
-        if (existing is not null)
+        if (existing is null) return false;
+        if (fresh.PingMs > 0) existing.PingMs = fresh.PingMs;
+        existing.Free = fresh.Free;
+        existing.Allowed = fresh.Allowed;
+        if (!string.IsNullOrWhiteSpace(fresh.Name)) existing.Name = fresh.Name;
+        if (!string.IsNullOrWhiteSpace(fresh.Country)) existing.Country = fresh.Country;
+        if (!string.IsNullOrWhiteSpace(fresh.CountryFa)) existing.CountryFa = fresh.CountryFa;
+        if (!string.IsNullOrWhiteSpace(fresh.Flag)) existing.Flag = fresh.Flag;
+        if (!string.IsNullOrWhiteSpace(fresh.CountryCode)) existing.CountryCode = fresh.CountryCode;
+        existing.TlsProven = fresh.TlsProven;
+        if (!string.IsNullOrWhiteSpace(fresh.Protocol)) existing.Protocol = fresh.Protocol;
+        if (string.IsNullOrEmpty(existing.Id) && !string.IsNullOrEmpty(fresh.Id))
         {
-            if (fresh.PingMs > 0) existing.PingMs = fresh.PingMs;
-            existing.Free = fresh.Free;
-            existing.Allowed = fresh.Allowed;
-            if (!string.IsNullOrWhiteSpace(fresh.Name)) existing.Name = fresh.Name;
-            if (!string.IsNullOrWhiteSpace(fresh.Country)) existing.Country = fresh.Country;
-            if (!string.IsNullOrWhiteSpace(fresh.CountryFa)) existing.CountryFa = fresh.CountryFa;
-            if (!string.IsNullOrWhiteSpace(fresh.Flag)) existing.Flag = fresh.Flag;
-            if (!string.IsNullOrWhiteSpace(fresh.CountryCode)) existing.CountryCode = fresh.CountryCode;
-            existing.TlsProven = fresh.TlsProven;
-            if (!string.IsNullOrWhiteSpace(fresh.Protocol)) existing.Protocol = fresh.Protocol;
-            return;
+            existing.Id = fresh.Id;
+            _serverById[fresh.Id] = existing;
         }
-        _servers.Add(fresh);
-        if (!string.IsNullOrEmpty(fresh.Id)) _serverById[fresh.Id] = fresh;
-        if (!string.IsNullOrEmpty(fresh.Uri)) _serverByUri[fresh.Uri] = fresh;
+        return true;
     }
 
     // ------------------------------------------------------- connect/disconnect
@@ -1379,14 +1470,13 @@ public partial class MainWindow : Window
     {
         if (_adDialogOpen) return; // a connect ad is showing; the gift stays due for next start
         _adDialogOpen = true;
-        var dlg = new AdWindow(_api, ad, durationSeconds) { Owner = this };
-        dlg.Completed += async (_, _) =>
-        {
-            _adDialogOpen = false;
-            if (ad.Id is not null) await _api.StartupAdViewedAsync(ad.Id).ConfigureAwait(false);
-        };
-        dlg.Cancelled += (_, _) => { _adDialogOpen = false; };
-        dlg.Show();
+        ShowAdOverlay(ad, durationSeconds,
+            onCompleted: async () =>
+            {
+                _adDialogOpen = false;
+                if (ad.Id is not null) await _api.StartupAdViewedAsync(ad.Id).ConfigureAwait(false);
+            },
+            onCancelled: () => { _adDialogOpen = false; });
     }
 
     private void ShowAdDialog(AdDto ad, int durationSeconds)
@@ -1394,15 +1484,94 @@ public partial class MainWindow : Window
         if (_adDialogOpen) return;
         _adDialogOpen = true;
         _adId = ad.Id;
-        var dlg = new AdWindow(_api, ad, durationSeconds) { Owner = this };
-        dlg.Completed += async (_, _) =>
+        ShowAdOverlay(ad, durationSeconds,
+            onCompleted: async () =>
+            {
+                _adDialogOpen = false;
+                if (_adId is not null) await _api.AdsViewedAsync(_adId).ConfigureAwait(false);
+                await TryConnectAsync(_adServerId).ConfigureAwait(false);
+            },
+            onCancelled: () => { _adDialogOpen = false; });
+    }
+
+    // ---------------------------------------------------- in-window ad
+    // 1.1.54: the ad is an overlay INSIDE this window (AdOverlay in
+    // MainWindow.xaml), fixed and centered with an X — never a
+    // separate draggable top-level window like the old AdWindow.
+    private DispatcherTimer? _adTimer;
+    private DateTime _adStartedAt;
+    private int _adTotalSeconds;
+    private AdDto? _adCurrent;
+    private Action? _adOnCompleted;
+    private Action? _adOnCancelled;
+
+    private void ShowAdOverlay(AdDto ad, int durationSeconds, Action onCompleted, Action onCancelled)
+    {
+        _adCurrent = ad;
+        _adOnCompleted = onCompleted;
+        _adOnCancelled = onCancelled;
+        _adTotalSeconds = Math.Clamp(durationSeconds <= 0 ? 10 : durationSeconds, 1, 20);
+        _adStartedAt = DateTime.UtcNow;
+        AdText.Text = string.IsNullOrWhiteSpace(ad.Text) ? "تبلیغ" : ad.Text;
+        AdOpenButton.Visibility = string.IsNullOrWhiteSpace(ad.LinkUrl) ? Visibility.Collapsed : Visibility.Visible;
+        AdImage.Visibility = Visibility.Collapsed;
+        AdCount.Text = _adTotalSeconds.ToString();
+        AdOverlay.Visibility = Visibility.Visible;
+        WriteUiStatus("ad-shown");
+        _adTimer?.Stop();
+        _adTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+        _adTimer.Tick += (_, _) =>
         {
-            _adDialogOpen = false;
-            if (_adId is not null) await _api.AdsViewedAsync(_adId).ConfigureAwait(false);
-            await TryConnectAsync(_adServerId).ConfigureAwait(false);
+            var elapsed = (DateTime.UtcNow - _adStartedAt).TotalSeconds;
+            var left = Math.Max(0, (int)Math.Ceiling(_adTotalSeconds - elapsed));
+            AdCount.Text = left.ToString();
+            if (elapsed >= _adTotalSeconds) CloseAdOverlay(completed: true);
         };
-        dlg.Cancelled += (_, _) => { _adDialogOpen = false; };
-        dlg.Show();
+        _adTimer.Start();
+        _ = LoadAdImageAsync(ad);
+    }
+
+    private async Task LoadAdImageAsync(AdDto ad)
+    {
+        if (string.IsNullOrWhiteSpace(ad.ImageUrl)) return;
+        var bytes = await _api.DownloadImageAsync(ad.ImageUrl).ConfigureAwait(true);
+        if (bytes is null || bytes.Length == 0) return;
+        try
+        {
+            var bitmap = new System.Windows.Media.Imaging.BitmapImage();
+            using var stream = new MemoryStream(bytes);
+            bitmap.BeginInit();
+            bitmap.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+            bitmap.StreamSource = stream;
+            bitmap.EndInit();
+            bitmap.Freeze();
+            AdImage.Source = bitmap;
+            AdImage.Visibility = Visibility.Visible;
+        }
+        catch { /* Broken image data: keep the text-only ad. */ }
+    }
+
+    private void CloseAdOverlay(bool completed)
+    {
+        if (AdOverlay.Visibility != Visibility.Visible) return;
+        _adTimer?.Stop();
+        AdOverlay.Visibility = Visibility.Collapsed;
+        WriteUiStatus(completed ? "ad-completed" : "ad-cancelled");
+        if (completed) _adOnCompleted?.Invoke();
+        else _adOnCancelled?.Invoke();
+        _adOnCompleted = null;
+        _adOnCancelled = null;
+        _adCurrent = null;
+    }
+
+    private void AdCloseButton_Click(object sender, RoutedEventArgs e)
+        => CloseAdOverlay(completed: false);
+
+    private void AdOpenButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_adCurrent is null || string.IsNullOrWhiteSpace(_adCurrent.LinkUrl)) return;
+        _ = _api.AdsClickAsync(_adCurrent.Id);
+        OpenUrl(_adCurrent.LinkUrl);
     }
 
     /// <summary>
@@ -1456,7 +1625,9 @@ public partial class MainWindow : Window
     /// </summary>
     private void UpdateEmptyState(ServersDto? res)
     {
-        if (_servers.Count > 0)
+        // 1.1.54: judge by what the user can SEE, not by the raw
+        // collection — rows hidden by a filter/view are an empty page.
+        if (VisibleServerCount() > 0)
         {
             EmptyState.Visibility = Visibility.Collapsed;
             return;
@@ -1510,6 +1681,16 @@ public partial class MainWindow : Window
     private void ServersList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (ServersList.SelectedItem is not ServerDto s) return;
+        // 1.1.54: a bundled row has no engine Id until the engine merge
+        // fills it in. Tapping it must not fire a connect with an empty
+        // id (which could pop the ad and jump to Home — the "menus
+        // hide" report). Say the engine is still coming up instead.
+        if (string.IsNullOrEmpty(s.Id))
+        {
+            ServersCountText.Text = "موتور هنوز آماده نیست — چند ثانیه صبر کنید، لیست در حال بروزرسانی است.";
+            ServersList.SelectedItem = null;
+            return;
+        }
         VipNote.Visibility = Visibility.Collapsed;
         if (!s.Allowed)
         {
@@ -2127,6 +2308,37 @@ public partial class MainWindow : Window
         });
     }
 
+    /// <summary>
+    /// 1.1.54 CI self-test (VPN5G_UI_SELFTEST=1): click through every
+    /// tab, show + close the in-window ad overlay, and write
+    /// ui-status.json after each step. The CI gate asserts the nav
+    /// stayed visible, servers are visible, and exactly ONE top-level
+    /// window exists (the ad is an overlay, never a separate window).
+    /// </summary>
+    private async Task RunUiSelfTestAsync()
+    {
+        try
+        {
+            foreach (var tab in new[] { "servers", "premium", "account", "settings", "home", "servers" })
+            {
+                SwitchTab(tab);
+                await Task.Delay(400);
+                WriteUiStatus("selftest:" + tab);
+            }
+            ShowAdOverlay(new AdDto { Id = "selftest", Text = "تبلیغ آزمایشی" }, 3,
+                onCompleted: () => WriteUiStatus("selftest:ad-completed"),
+                onCancelled: () => WriteUiStatus("selftest:ad-cancelled"));
+            WriteUiStatus("selftest:ad-shown");
+            await Task.Delay(800);
+            CloseAdOverlay(completed: false);
+            WriteUiStatus("selftest:done");
+        }
+        catch (Exception ex)
+        {
+            WriteEngineLog($"ui selftest failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
     // ----------------------------------------------------------- entrance anim
     // 1.1.51: slide-only, NO opacity animation. In 1.1.50 this set
     // BottomNav.Opacity = 0 and held it at 1 only with a HoldEnd clock —
@@ -2138,7 +2350,9 @@ public partial class MainWindow : Window
         // Staggered rise (400 ms, 100 ms apart), matching the
         // Android motion spec (tween 400 ms + 100 ms delay per element).
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        var children = new FrameworkElement[] { BottomNav, VersionText };
+        // 1.1.54: BottomNav is NOT animated at all — a transform on the
+        // nav is one dropped clock away from "menus disappeared".
+        var children = new FrameworkElement[] { VersionText };
         var index = 0;
         foreach (var el in children)
         {
