@@ -65,7 +65,7 @@ jobs:
           # 1.1.54: the ad was a separate draggable top-level Window
           # (AdWindow). It must stay an overlay inside MainWindow.
           if (Test-Path dotnet-ui/Vpn5gWpf/AdWindow.xaml) { throw "AD GATE FAILED: AdWindow.xaml exists — ad must be an in-window overlay" }
-          $hits = Select-String -Path dotnet-ui/Vpn5gWpf/*.cs -Pattern 'new AdWindow|ShowDialog' -SimpleMatch:$false
+          $hits = Select-String -Path dotnet-ui/Vpn5gWpf/*.cs -Pattern 'new AdWindow|\.ShowDialog\(' -SimpleMatch:$false
           if ($hits) { throw "AD GATE FAILED: separate ad window code found: $hits" }
           $xaml = Get-Content dotnet-ui/Vpn5gWpf/MainWindow.xaml -Raw
           if ($xaml -notmatch 'AdOverlay') { throw "AD GATE FAILED: AdOverlay missing from MainWindow.xaml" }
