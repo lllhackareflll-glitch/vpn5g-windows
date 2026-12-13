@@ -495,7 +495,7 @@ jobs:
             $ok = $false
             for ($i = 0; $i -lt 60; $i++) {
               try {
-                $cfg = Invoke-RestMethod -Uri http://127.0.0.1:17890/api/config -TimeoutSec 2
+                $cfg = Invoke-RestMethod -Uri http://127.0.0.1:17890/api/config -TimeoutSec 2 -NoProxy
                 if ($cfg.version -match "1\.1\.56") { $ok = $true; break }
               } catch { Start-Sleep -Seconds 1 }
             }
@@ -503,7 +503,7 @@ jobs:
             Write-Host "Engine port OK, version $($cfg.version)"
             $servers = $null
             for ($i = 0; $i -lt 36; $i++) {
-              $sv = Invoke-RestMethod -Uri http://127.0.0.1:17890/api/servers -TimeoutSec 5
+              $sv = Invoke-RestMethod -Uri http://127.0.0.1:17890/api/servers -TimeoutSec 5 -NoProxy
               if ([int]$sv.count -gt 0) { $servers = $sv; break }
               Start-Sleep -Seconds 5
             }
@@ -526,11 +526,11 @@ jobs:
             foreach ($cand in $candidates) {
               try {
                 $body = @{ server_id = $cand.id; via = "extension" } | ConvertTo-Json
-                $res = Invoke-RestMethod -Uri http://127.0.0.1:17890/api/connect -Method Post -Body $body -ContentType "application/json" -TimeoutSec 30
+                $res = Invoke-RestMethod -Uri http://127.0.0.1:17890/api/connect -Method Post -Body $body -ContentType "application/json" -TimeoutSec 30 -NoProxy
                 if ($res.ok -and $res.status.connected) { $connected = $true; Write-Host "Connected to $($cand.country) $($cand.protocol)"; break }
                 Write-Host "connect $($cand.id) -> ok=$($res.ok) err=$($res.error)"
               } catch { Write-Host "connect $($cand.id) failed: $($_.Exception.Message)" }
-              try { Invoke-RestMethod -Uri http://127.0.0.1:17890/api/disconnect -Method Post -TimeoutSec 10 | Out-Null } catch {}
+              try { Invoke-RestMethod -Uri http://127.0.0.1:17890/api/disconnect -Method Post -TimeoutSec 10 -NoProxy | Out-Null } catch {}
               Start-Sleep -Seconds 2
             }
             if (-not $connected) { throw "REAL-USE GATE FAILED: could not connect to any of $($candidates.Count) free servers" }
@@ -550,9 +550,9 @@ jobs:
             }
             if (-not $trafficOk) { throw "REAL-USE GATE FAILED: no traffic through tunnel proxy 127.0.0.1:10809" }
             Write-Host "Traffic through tunnel OK."
-            Invoke-RestMethod -Uri http://127.0.0.1:17890/api/disconnect -Method Post -TimeoutSec 15 | Out-Null
+            Invoke-RestMethod -Uri http://127.0.0.1:17890/api/disconnect -Method Post -TimeoutSec 15 -NoProxy | Out-Null
             Start-Sleep -Seconds 2
-            $st = Invoke-RestMethod -Uri http://127.0.0.1:17890/api/status -TimeoutSec 5
+            $st = Invoke-RestMethod -Uri http://127.0.0.1:17890/api/status -TimeoutSec 5 -NoProxy
             if ($st.connected) { throw "REAL-USE GATE FAILED: still connected after disconnect" }
             $inetProps = Get-ItemProperty -Path $inet
             if ($inetProps.ProxyEnable -ne 0) { throw "REAL-USE GATE FAILED: proxy not restored after disconnect" }
@@ -564,7 +564,7 @@ jobs:
             $ok2 = $false
             for ($i = 0; $i -lt 60; $i++) {
               try {
-                $cfg2 = Invoke-RestMethod -Uri http://127.0.0.1:17890/api/config -TimeoutSec 2
+                $cfg2 = Invoke-RestMethod -Uri http://127.0.0.1:17890/api/config -TimeoutSec 2 -NoProxy
                 if ($cfg2.version -match "1\.1\.56") { $ok2 = $true; break }
               } catch { Start-Sleep -Seconds 1 }
             }
