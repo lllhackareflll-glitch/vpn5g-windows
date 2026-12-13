@@ -475,6 +475,131 @@ jobs:
           if ($runProps."TAHA VPN 5G Watchdog") { throw "Watchdog Run key still present after uninstall" }
           Write-Host "Complete-uninstall gate passed: folder + leftovers + processes + proxy + shortcuts + app data all gone."
 
+      # 1.1.56 REAL-USE GATE (Aref: «کلاً کار نمیکنه، خودت از چند جهت
+      # تست کن»): clean install -> cold launch -> engine port ->
+      # servers -> ACTUAL connect + traffic through the proxy ->
+      # proxy registry set -> disconnect -> proxy restored ->
+      # upgrade install over the RUNNING app -> relaunch -> uninstall.
+      # Screenshot + logs uploaded as evidence artifact.
+      - name: Real-use gate — connect, traffic, proxy, upgrade-over-running
+        shell: pwsh
+        run: |
+          $setup = ".\TAHA.VPN.5G.Setup.${{ matrix.arch }}.exe"
+          $appDir = Join-Path $env:TEMP "TAHA VPN 5G"
+          $cacheDir = Join-Path $env:LOCALAPPDATA "TAHA VPN 5G"
+          if (Test-Path $cacheDir) { Remove-Item $cacheDir -Recurse -Force }
+          $proc = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=`"$appDir`"" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "REAL-USE GATE: clean install failed $($proc.ExitCode)" }
+          $ui = Start-Process -FilePath (Join-Path $appDir "Vpn5gWpf.exe") -PassThru
+          try {
+            $ok = $false
+            for ($i = 0; $i -lt 60; $i++) {
+              try {
+                $cfg = Invoke-RestMethod -Uri http://127.0.0.1:17890/api/config -TimeoutSec 2
+                if ($cfg.version -match "1\.1\.56") { $ok = $true; break }
+              } catch { Start-Sleep -Seconds 1 }
+            }
+            if (-not $ok) { throw "REAL-USE GATE FAILED: engine port 17890 never answered with v1.1.56" }
+            Write-Host "Engine port OK, version $($cfg.version)"
+            $servers = $null
+            for ($i = 0; $i -lt 36; $i++) {
+              $sv = Invoke-RestMethod -Uri http://127.0.0.1:17890/api/servers -TimeoutSec 5
+              if ([int]$sv.count -gt 0) { $servers = $sv; break }
+              Start-Sleep -Seconds 5
+            }
+            if ($null -eq $servers) { throw "REAL-USE GATE FAILED: /api/servers stayed empty" }
+            Write-Host "Servers OK: count=$($servers.count)"
+            # Screenshot evidence of the running window.
+            try {
+              Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+              $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+              $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+              $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+              $gfx.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+              $bmp.Save((Join-Path $PWD "realuse-screenshot-${{ matrix.arch }}.png"))
+              Write-Host "Screenshot saved."
+            } catch { Write-Host "Screenshot failed (non-fatal): $($_.Exception.Message)" }
+            # Actual connect: try up to 8 free+allowed servers.
+            $candidates = @($servers.servers | Where-Object { $_.free -and $_.allowed } | Select-Object -First 8)
+            if ($candidates.Count -eq 0) { throw "REAL-USE GATE FAILED: no free allowed server to connect to" }
+            $connected = $false
+            foreach ($cand in $candidates) {
+              try {
+                $body = @{ server_id = $cand.id; via = "extension" } | ConvertTo-Json
+                $res = Invoke-RestMethod -Uri http://127.0.0.1:17890/api/connect -Method Post -Body $body -ContentType "application/json" -TimeoutSec 30
+                if ($res.ok -and $res.status.connected) { $connected = $true; Write-Host "Connected to $($cand.country) $($cand.protocol)"; break }
+                Write-Host "connect $($cand.id) -> ok=$($res.ok) err=$($res.error)"
+              } catch { Write-Host "connect $($cand.id) failed: $($_.Exception.Message)" }
+              try { Invoke-RestMethod -Uri http://127.0.0.1:17890/api/disconnect -Method Post -TimeoutSec 10 | Out-Null } catch {}
+              Start-Sleep -Seconds 2
+            }
+            if (-not $connected) { throw "REAL-USE GATE FAILED: could not connect to any of $($candidates.Count) free servers" }
+            $inet = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+            $inetProps = Get-ItemProperty -Path $inet
+            if ($inetProps.ProxyEnable -ne 1 -or $inetProps.ProxyServer -ne "127.0.0.1:10809") {
+              throw "REAL-USE GATE FAILED: system proxy not set while connected (enable=$($inetProps.ProxyEnable) server=$($inetProps.ProxyServer))"
+            }
+            Write-Host "System proxy set while connected."
+            # Actual traffic through the tunnel proxy.
+            $trafficOk = $false
+            for ($i = 0; $i -lt 6; $i++) {
+              try {
+                $r = Invoke-WebRequest -Uri "https://example.com" -Proxy "http://127.0.0.1:10809" -UseBasicParsing -TimeoutSec 20
+                if ($r.StatusCode -eq 200 -and $r.Content -match "Example Domain") { $trafficOk = $true; break }
+              } catch { Write-Host "traffic attempt $($i+1) failed: $($_.Exception.Message)"; Start-Sleep -Seconds 3 }
+            }
+            if (-not $trafficOk) { throw "REAL-USE GATE FAILED: no traffic through tunnel proxy 127.0.0.1:10809" }
+            Write-Host "Traffic through tunnel OK."
+            Invoke-RestMethod -Uri http://127.0.0.1:17890/api/disconnect -Method Post -TimeoutSec 15 | Out-Null
+            Start-Sleep -Seconds 2
+            $st = Invoke-RestMethod -Uri http://127.0.0.1:17890/api/status -TimeoutSec 5
+            if ($st.connected) { throw "REAL-USE GATE FAILED: still connected after disconnect" }
+            $inetProps = Get-ItemProperty -Path $inet
+            if ($inetProps.ProxyEnable -ne 0) { throw "REAL-USE GATE FAILED: proxy not restored after disconnect" }
+            Write-Host "Disconnect + proxy restore OK."
+            # Upgrade over the RUNNING app (installer must close it).
+            $proc2 = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=`"$appDir`"" -Wait -PassThru
+            if ($proc2.ExitCode -ne 0) { throw "REAL-USE GATE FAILED: upgrade-over-running install failed $($proc2.ExitCode)" }
+            $ui2 = Start-Process -FilePath (Join-Path $appDir "Vpn5gWpf.exe") -PassThru
+            $ok2 = $false
+            for ($i = 0; $i -lt 60; $i++) {
+              try {
+                $cfg2 = Invoke-RestMethod -Uri http://127.0.0.1:17890/api/config -TimeoutSec 2
+                if ($cfg2.version -match "1\.1\.56") { $ok2 = $true; break }
+              } catch { Start-Sleep -Seconds 1 }
+            }
+            if (-not $ok2) { throw "REAL-USE GATE FAILED: engine did not answer after upgrade-over-running" }
+            Write-Host "Upgrade-over-running + relaunch OK."
+            if ($ui2 -and -not $ui2.HasExited) { $ui2.CloseMainWindow() | Out-Null; $ui2.WaitForExit(15000) | Out-Null }
+          } finally {
+            $engineLog = Join-Path $cacheDir "engine.log"
+            if (Test-Path $engineLog) { Copy-Item $engineLog (Join-Path $PWD "realuse-engine-${{ matrix.arch }}.log") -Force }
+            $uiStatus = Join-Path $cacheDir "ui-status.log.jsonl"
+            if (Test-Path $uiStatus) { Copy-Item $uiStatus (Join-Path $PWD "realuse-ui-status-${{ matrix.arch }}.jsonl") -Force }
+            # Final uninstall: folder + proxy + processes gone.
+            $unins = Join-Path $appDir "unins000.exe"
+            if (Test-Path $unins) {
+              Start-Process -FilePath $unins -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait | Out-Null
+              Start-Sleep -Seconds 5
+              if (Test-Path $appDir) { throw "REAL-USE GATE FAILED: install dir remains after final uninstall" }
+              foreach ($p in @("vpn5g-watchdog", "vpn5g", "Vpn5gWpf")) {
+                if (Get-Process $p -ErrorAction SilentlyContinue) { throw "REAL-USE GATE FAILED: $p remains after final uninstall" }
+              }
+              Write-Host "Final uninstall OK."
+            }
+          }
+
+      - name: Upload real-use evidence (screenshot + logs)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: realuse-evidence-${{ matrix.arch }}
+          path: |
+            realuse-screenshot-${{ matrix.arch }}.png
+            realuse-engine-${{ matrix.arch }}.log
+            realuse-ui-status-${{ matrix.arch }}.jsonl
+          if-no-files-found: ignore
+
   smoke-test:
     needs: build
     runs-on: windows-latest
