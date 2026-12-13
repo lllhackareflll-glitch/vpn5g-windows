@@ -50,11 +50,7 @@
           <Setter.Value>
             <ControlTemplate TargetType="Button">
               <Border x:Name="ShadowLight" CornerRadius="14" Background="{TemplateBinding Background}">
-                <Border.Effect>
-                </Border.Effect>
                 <Border x:Name="ShadowDark" CornerRadius="14" Background="Transparent">
-                  <Border.Effect>
-                  </Border.Effect>
                   <Border x:Name="Body" CornerRadius="14" Background="{TemplateBinding Background}" RenderTransformOrigin="0.5,0.5">
                     <Border.RenderTransform><ScaleTransform ScaleX="1" ScaleY="1"/></Border.RenderTransform>
                     <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="14,9"/>
@@ -186,10 +182,6 @@
         <Setter Property="Background" Value="{StaticResource NeuSurfaceBrush}"/>
         <Setter Property="CornerRadius" Value="16"/>
         <Setter Property="Padding" Value="14"/>
-        <Setter Property="Effect">
-          <Setter.Value>
-          </Setter.Value>
-        </Setter>
       </Style>
 
       <!-- ================= Tab items: hover lift + accent underline ================= -->
@@ -266,8 +258,6 @@
                     <TranslateTransform X="0" Y="0"/>
                   </TransformGroup>
                 </Border.RenderTransform>
-                <Border.Effect>
-                </Border.Effect>
                 <ContentPresenter/>
               </Border>
               <ControlTemplate.Triggers>
@@ -374,8 +364,6 @@
               <Border x:Name="Track" Background="#3A4048" CornerRadius="14">
                 <Ellipse x:Name="Thumb" Width="22" Height="22" Fill="White" HorizontalAlignment="Left" Margin="3,0,0,0">
                   <Ellipse.RenderTransform><TranslateTransform X="0"/></Ellipse.RenderTransform>
-                  <Ellipse.Effect>
-                  </Ellipse.Effect>
                 </Ellipse>
               </Border>
               <ControlTemplate.Triggers>
@@ -434,8 +422,6 @@
               <Grid x:Name="PowerRoot" RenderTransformOrigin="0.5,0.5">
                 <Grid.RenderTransform><ScaleTransform ScaleX="1" ScaleY="1"/></Grid.RenderTransform>
                 <Ellipse x:Name="Disc" Fill="{TemplateBinding Background}" Stroke="#FFFFFF" StrokeThickness="2" Margin="10">
-                  <Ellipse.Effect>
-                  </Ellipse.Effect>
                 </Ellipse>
                 <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
               </Grid>
