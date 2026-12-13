@@ -111,8 +111,12 @@ public partial class MainWindow : Window
         var view = CollectionViewSource.GetDefaultView(_servers);
         view.SortDescriptions.Add(new SortDescription(nameof(ServerDto.PingMs), ListSortDirection.Ascending));
         view.Filter = FilterServer;
-        var byGroup = new PropertyGroupDescription(nameof(ServerDto.GroupKey));
-        view.GroupDescriptions.Add(byGroup);
+        // 1.1.56: NO grouping. Grouped virtualization (even with
+        // IsVirtualizingWhenGrouping) left the servers tab blank on
+        // Aref's PC in 1.1.55 while the collection held 300 rows —
+        // containers were never realized for the collapsed-then-shown
+        // panel. A flat sorted/filtered list virtualizes reliably;
+        // each row already shows flag + country.
         ServersList.ItemsSource = view;
 
         // Tray icon is created in SetupTray() from the Loaded handler,
@@ -627,7 +631,39 @@ public partial class MainWindow : Window
     {
         try
         {
-            if (Process.GetProcessesByName("vpn5g-watchdog").Length > 0) return;
+            // 1.1.56: a watchdog from ANOTHER folder (old install, e.g.
+            // the D:\TAHA VPN 5G leftovers) holds the named mutex and
+            // supervises a deleted/old engine — our watchdog then exits
+            // on the mutex and the local port never answers (1.1.55
+            // video: connect countdown fails, engine port dead). Reclaim:
+            // kill watchdog/engine processes that are not from THIS
+            // install folder, then start ours.
+            var ourDir = ExeDir().TrimEnd('\\');
+            var oursRunning = false;
+            foreach (var name in new[] { "vpn5g-watchdog", "vpn5g" })
+            {
+                foreach (var p in Process.GetProcessesByName(name))
+                {
+                    try
+                    {
+                        var path = p.MainModule?.FileName ?? "";
+                        var dir = Path.GetDirectoryName(path)?.TrimEnd('\\') ?? "";
+                        if (string.Equals(dir, ourDir, StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (name == "vpn5g-watchdog") oursRunning = true;
+                        }
+                        else
+                        {
+                            WriteEngineLog($"killing foreign {name} pid {p.Id} from {path}");
+                            p.Kill();
+                            p.WaitForExit(3000);
+                        }
+                    }
+                    catch (Exception ex) { WriteEngineLog($"foreign {name} reclaim failed: {ex.GetType().Name}: {ex.Message}"); }
+                    finally { p.Dispose(); }
+                }
+            }
+            if (oursRunning) return;
             var exe = WatchdogExePath;
             if (!File.Exists(exe))
             {
@@ -714,9 +750,17 @@ public partial class MainWindow : Window
             // 15 s early-diagnostics timer has already saved a row if
             // the user kills the app in the meantime.
             var deadline = DateTime.UtcNow.AddSeconds(60);
+            var lastWatchdogCheck = DateTime.UtcNow;
             while (DateTime.UtcNow < deadline)
             {
                 await Task.Delay(500).ConfigureAwait(false);
+                // 1.1.56: if the watchdog died/was foreign during the
+                // wait, restart supervision instead of waiting blind.
+                if (DateTime.UtcNow - lastWatchdogCheck >= TimeSpan.FromSeconds(5))
+                {
+                    lastWatchdogCheck = DateTime.UtcNow;
+                    StartWatchdogIfNeeded();
+                }
                 config = await _api.GetConfigFastAsync().ConfigureAwait(false);
                 if (config is not null && EngineVersionMatches(config.Version))
                 {
@@ -1127,10 +1171,32 @@ public partial class MainWindow : Window
         BottomNav.Opacity = 1;
         BottomNav.Visibility = Visibility.Visible;
         BottomNav.RenderTransform = new TranslateTransform(0, 0);
+        // 1.1.56: nav buttons themselves vanished intermittently on
+        // Aref's PC (خانه/سرورها) — force every button visible/opaque
+        // and force a layout pass so a collapsed-then-shown panel and
+        // the nav actually paint on this tap, not a later one.
+        foreach (var b in new[] { HomeNavButton, ServersNavButton, PremiumNavButton, AccountNavButton, SettingsNavButton })
+        {
+            b.BeginAnimation(OpacityProperty, null);
+            b.Opacity = 1;
+            b.Visibility = Visibility.Visible;
+        }
+        shown.InvalidateMeasure();
+        shown.InvalidateArrange();
+        BottomNav.InvalidateMeasure();
+        BottomNav.InvalidateArrange();
+        UpdateLayout();
         WriteUiStatus("tab:" + tab);
         if (tab == "premium" || tab == "account") _ = RefreshAccountTabAsync();
+        if (tab == "premium") _ = RefreshPlansAsync();
         if (tab == "servers")
         {
+            EnsureServersVisible();
+            if (ServersList.Items.Count > 0)
+            {
+                ServersList.ScrollIntoView(ServersList.Items[0]);
+                ServersList.UpdateLayout();
+            }
             // 1.1.50: navigation is decoupled from the refresh — the tab
             // is already visible above; the refresh is posted to the
             // dispatcher queue so nothing in it can delay the paint.
@@ -1864,7 +1930,29 @@ public partial class MainWindow : Window
     private async Task RefreshPlansAsync()
     {
         var res = await _api.GetPlansAsync().ConfigureAwait(false);
-        if (res is null) return;
+        if (res is null)
+        {
+            // 1.1.56: ویژه must never be blank when the engine is down —
+            // show the known plans locally; the engine refresh replaces
+            // them when it answers.
+            Dispatcher.Invoke(() =>
+            {
+                if (PlansList.ItemsSource is null)
+                {
+                    PlansList.ItemsSource = new List<PlanDto>
+                    {
+                        new() { Id = "sub_1", Days = 30, PriceToman = 50000, NameFa = "اشتراک ۱ ماهه", BuyUrl = "https://t.me/VPN5G_IRBot" },
+                        new() { Id = "sub_3", Days = 90, PriceToman = 120000, NameFa = "اشتراک ۳ ماهه", BuyUrl = "https://t.me/VPN5G_IRBot" },
+                        new() { Id = "sub_6", Days = 180, PriceToman = 200000, NameFa = "اشتراک ۶ ماهه", BuyUrl = "https://t.me/VPN5G_IRBot" },
+                        new() { Id = "sub_12", Days = 365, PriceToman = 350000, NameFa = "اشتراک ۱۲ ماهه", BuyUrl = "https://t.me/VPN5G_IRBot" },
+                    };
+                    PlansEmptyText.Visibility = Visibility.Collapsed;
+                }
+                if (SubStatusText.Text.Contains("در حال بررسی"))
+                    SubStatusText.Text = "موتور در حال آماده‌سازی است؛ طرح‌ها پایین نمایش داده شده‌اند.";
+            });
+            return;
+        }
         Dispatcher.Invoke(() =>
         {
             PlansList.ItemsSource = res.Plans;

@@ -25,32 +25,6 @@
        The scrim keeps every text readable; the picture's lower half is
        already near-black. -->
   <Grid>
-    <Grid x:Name="BackgroundLayer">
-      <Image Source="background.png" Stretch="UniformToFill" Opacity="0.85"/>
-      <Rectangle Fill="#0B0C0E" Opacity="0.45"/>
-      <Ellipse x:Name="GlowA" Width="280" Height="280" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="-90,-70,0,0" Opacity="0.5">
-        <Ellipse.Fill>
-          <RadialGradientBrush>
-            <GradientStop Color="#331EA08E" Offset="0"/>
-            <GradientStop Color="#001EA08E" Offset="1"/>
-          </RadialGradientBrush>
-        </Ellipse.Fill>
-        <Ellipse.RenderTransform>
-          <TranslateTransform x:Name="GlowATransform"/>
-        </Ellipse.RenderTransform>
-      </Ellipse>
-      <Ellipse x:Name="GlowB" Width="320" Height="320" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-100,-80" Opacity="0.4">
-        <Ellipse.Fill>
-          <RadialGradientBrush>
-            <GradientStop Color="#2614B8A6" Offset="0"/>
-            <GradientStop Color="#0014B8A6" Offset="1"/>
-          </RadialGradientBrush>
-        </Ellipse.Fill>
-        <Ellipse.RenderTransform>
-          <TranslateTransform x:Name="GlowBTransform"/>
-        </Ellipse.RenderTransform>
-      </Ellipse>
-    </Grid>
     <Grid Margin="16,12,16,8">
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/>
@@ -235,25 +209,8 @@
                    ItemContainerStyle="{StaticResource NeuServerRowStyle}" SelectionChanged="ServersList_SelectionChanged"
                    ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                    VirtualizingPanel.IsVirtualizing="True"
-                   VirtualizingPanel.IsVirtualizingWhenGrouping="True"
-                   VirtualizingPanel.VirtualizationMode="Recycling"
+                                      VirtualizingPanel.VirtualizationMode="Recycling"
                    ScrollViewer.CanContentScroll="True">
-            <ListBox.GroupStyle>
-              <GroupStyle>
-                <GroupStyle.HeaderTemplate>
-                  <DataTemplate>
-                    <!-- Country group header: one tap connects to that
-                         country's fastest server (Android country rows). -->
-                    <Button Style="{StaticResource NeuGhostButtonStyle}" HorizontalAlignment="Stretch"
-                            HorizontalContentAlignment="Left" Click="CountryGroup_Click" Margin="0,10,0,2">
-                      <StackPanel Orientation="Horizontal">
-                        <TextBlock FontSize="14" FontWeight="Bold" Foreground="{StaticResource NeuTextBrush}"><Run Text="{Binding Name}"/><Run Text=" ("/><Run Text="{Binding ItemCount}"/><Run Text=")"/></TextBlock>
-                      </StackPanel>
-                    </Button>
-                  </DataTemplate>
-                </GroupStyle.HeaderTemplate>
-              </GroupStyle>
-            </ListBox.GroupStyle>
             <ListBox.ItemTemplate>
               <DataTemplate>
                 <Grid>

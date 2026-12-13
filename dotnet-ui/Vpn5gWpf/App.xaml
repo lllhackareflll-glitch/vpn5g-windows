@@ -68,8 +68,6 @@
                         <DoubleAnimation Storyboard.TargetName="Body" Storyboard.TargetProperty="RenderTransform.ScaleY" To="1.04" Duration="0:0:0.15">
                           <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
                         </DoubleAnimation>
-                        <DoubleAnimation Storyboard.TargetName="LightFx" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.15"/>
-                        <DoubleAnimation Storyboard.TargetName="DarkFx" Storyboard.TargetProperty="Opacity" To="0.85" Duration="0:0:0.15"/>
                       </Storyboard>
                     </BeginStoryboard>
                   </Trigger.EnterActions>
@@ -82,8 +80,6 @@
                         <DoubleAnimation Storyboard.TargetName="Body" Storyboard.TargetProperty="RenderTransform.ScaleY" To="1" Duration="0:0:0.18">
                           <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
                         </DoubleAnimation>
-                        <DoubleAnimation Storyboard.TargetName="LightFx" Storyboard.TargetProperty="Opacity" To="0.9" Duration="0:0:0.18"/>
-                        <DoubleAnimation Storyboard.TargetName="DarkFx" Storyboard.TargetProperty="Opacity" To="0.65" Duration="0:0:0.18"/>
                       </Storyboard>
                     </BeginStoryboard>
                   </Trigger.ExitActions>
@@ -94,8 +90,6 @@
                       <Storyboard>
                         <DoubleAnimation Storyboard.TargetName="Body" Storyboard.TargetProperty="RenderTransform.ScaleX" To="0.97" Duration="0:0:0.08"/>
                         <DoubleAnimation Storyboard.TargetName="Body" Storyboard.TargetProperty="RenderTransform.ScaleY" To="0.97" Duration="0:0:0.08"/>
-                        <DoubleAnimation Storyboard.TargetName="LightFx" Storyboard.TargetProperty="Opacity" To="0.35" Duration="0:0:0.08"/>
-                        <DoubleAnimation Storyboard.TargetName="DarkFx" Storyboard.TargetProperty="Opacity" To="0.3" Duration="0:0:0.08"/>
                       </Storyboard>
                     </BeginStoryboard>
                   </Trigger.EnterActions>
@@ -104,8 +98,6 @@
                       <Storyboard>
                         <DoubleAnimation Storyboard.TargetName="Body" Storyboard.TargetProperty="RenderTransform.ScaleX" To="1" Duration="0:0:0.12"/>
                         <DoubleAnimation Storyboard.TargetName="Body" Storyboard.TargetProperty="RenderTransform.ScaleY" To="1" Duration="0:0:0.12"/>
-                        <DoubleAnimation Storyboard.TargetName="LightFx" Storyboard.TargetProperty="Opacity" To="0.9" Duration="0:0:0.12"/>
-                        <DoubleAnimation Storyboard.TargetName="DarkFx" Storyboard.TargetProperty="Opacity" To="0.65" Duration="0:0:0.12"/>
                       </Storyboard>
                     </BeginStoryboard>
                   </Trigger.ExitActions>
@@ -274,7 +266,6 @@
                         <DoubleAnimation Storyboard.TargetName="RowBg" Storyboard.TargetProperty="RenderTransform.Children[1].Y" To="-2" Duration="0:0:0.15">
                           <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
                         </DoubleAnimation>
-                        <DoubleAnimation Storyboard.TargetName="RowShadow" Storyboard.TargetProperty="Opacity" To="0.55" Duration="0:0:0.15"/>
                       </Storyboard>
                     </BeginStoryboard>
                   </Trigger.EnterActions>
@@ -284,7 +275,6 @@
                         <DoubleAnimation Storyboard.TargetName="RowBg" Storyboard.TargetProperty="RenderTransform.Children[0].ScaleX" To="1" Duration="0:0:0.18"/>
                         <DoubleAnimation Storyboard.TargetName="RowBg" Storyboard.TargetProperty="RenderTransform.Children[0].ScaleY" To="1" Duration="0:0:0.18"/>
                         <DoubleAnimation Storyboard.TargetName="RowBg" Storyboard.TargetProperty="RenderTransform.Children[1].Y" To="0" Duration="0:0:0.18"/>
-                        <DoubleAnimation Storyboard.TargetName="RowShadow" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.18"/>
                       </Storyboard>
                     </BeginStoryboard>
                   </Trigger.ExitActions>
@@ -436,7 +426,6 @@
                         <DoubleAnimation Storyboard.TargetName="PowerRoot" Storyboard.TargetProperty="RenderTransform.ScaleY" To="1.05" Duration="0:0:0.15">
                           <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
                         </DoubleAnimation>
-                        <DoubleAnimation Storyboard.TargetName="DiscFx" Storyboard.TargetProperty="Opacity" To="0.9" Duration="0:0:0.15"/>
                       </Storyboard>
                     </BeginStoryboard>
                   </Trigger.EnterActions>
@@ -445,7 +434,6 @@
                       <Storyboard>
                         <DoubleAnimation Storyboard.TargetName="PowerRoot" Storyboard.TargetProperty="RenderTransform.ScaleX" To="1" Duration="0:0:0.18"/>
                         <DoubleAnimation Storyboard.TargetName="PowerRoot" Storyboard.TargetProperty="RenderTransform.ScaleY" To="1" Duration="0:0:0.18"/>
-                        <DoubleAnimation Storyboard.TargetName="DiscFx" Storyboard.TargetProperty="Opacity" To="0.7" Duration="0:0:0.18"/>
                       </Storyboard>
                     </BeginStoryboard>
                   </Trigger.ExitActions>
