@@ -434,7 +434,7 @@ jobs:
           $setup = ".\TAHA.VPN.5G.Setup.${{ matrix.arch }}.exe"
           $appDir = Join-Path $env:TEMP "TAHA VPN 5G"
           if (Test-Path $appDir) { Remove-Item $appDir -Recurse -Force }
-          $proc = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=$appDir" -Wait -PassThru
+          $proc = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=`"$appDir`"" -Wait -PassThru
           if ($proc.ExitCode -ne 0) { throw "Custom-dir silent install failed with exit code $($proc.ExitCode)" }
           if (-not (Test-Path (Join-Path $appDir "Vpn5gWpf.exe"))) { throw "Vpn5gWpf.exe missing in custom dir $appDir" }
           # Leftovers from an older version: not in the uninstall log.
