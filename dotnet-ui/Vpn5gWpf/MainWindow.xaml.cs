@@ -642,11 +642,11 @@ public partial class MainWindow : Window
             var oursRunning = false;
             foreach (var name in new[] { "vpn5g-watchdog", "vpn5g" })
             {
-                foreach (var p in Process.GetProcessesByName(name))
+                foreach (var proc in Process.GetProcessesByName(name))
                 {
                     try
                     {
-                        var path = p.MainModule?.FileName ?? "";
+                        var path = proc.MainModule?.FileName ?? "";
                         var dir = Path.GetDirectoryName(path)?.TrimEnd('\\') ?? "";
                         if (string.Equals(dir, ourDir, StringComparison.OrdinalIgnoreCase))
                         {
@@ -654,13 +654,13 @@ public partial class MainWindow : Window
                         }
                         else
                         {
-                            WriteEngineLog($"killing foreign {name} pid {p.Id} from {path}");
-                            p.Kill();
-                            p.WaitForExit(3000);
+                            WriteEngineLog($"killing foreign {name} pid {proc.Id} from {path}");
+                            proc.Kill();
+                            proc.WaitForExit(3000);
                         }
                     }
                     catch (Exception ex) { WriteEngineLog($"foreign {name} reclaim failed: {ex.GetType().Name}: {ex.Message}"); }
-                    finally { p.Dispose(); }
+                    finally { proc.Dispose(); }
                 }
             }
             if (oursRunning) return;
