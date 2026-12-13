@@ -520,13 +520,13 @@ jobs:
               Write-Host "Screenshot saved."
             } catch { Write-Host "Screenshot failed (non-fatal): $($_.Exception.Message)" }
             # Actual connect: try up to 8 free+allowed servers.
-            $candidates = @($servers.servers | Where-Object { $_.free -and $_.allowed } | Select-Object -First 8)
+            $candidates = @($servers.servers | Where-Object { $_.free -and $_.allowed } | Sort-Object ping_ms | Select-Object -First 20)
             if ($candidates.Count -eq 0) { throw "REAL-USE GATE FAILED: no free allowed server to connect to" }
             $connected = $false
             foreach ($cand in $candidates) {
               try {
                 $body = @{ server_id = $cand.id; via = "extension" } | ConvertTo-Json
-                $res = Invoke-RestMethod -Uri http://127.0.0.1:17890/api/connect -Method Post -Body $body -ContentType "application/json" -TimeoutSec 30 -NoProxy
+                $res = Invoke-RestMethod -Uri http://127.0.0.1:17890/api/connect -Method Post -Body $body -ContentType "application/json" -TimeoutSec 20 -NoProxy
                 if ($res.ok -and $res.status.connected) { $connected = $true; Write-Host "Connected to $($cand.country) $($cand.protocol)"; break }
                 Write-Host "connect $($cand.id) -> ok=$($res.ok) err=$($res.error)"
               } catch { Write-Host "connect $($cand.id) failed: $($_.Exception.Message)" }
