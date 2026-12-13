@@ -70,9 +70,14 @@ jobs:
           $xaml = Get-Content dotnet-ui/Vpn5gWpf/MainWindow.xaml -Raw
           if ($xaml -notmatch 'AdOverlay') { throw "AD GATE FAILED: AdOverlay missing from MainWindow.xaml" }
           if ($xaml -notmatch 'IsSynchronizedWithCurrentItem="False"') { throw "MENU GATE FAILED: ServersList current-item sync is on — a view refresh auto-selects a server and jumps tabs" }
-          if ($xaml -notmatch 'IsVirtualizingWhenGrouping="True"') { throw "PERF GATE FAILED: grouped list virtualization off" }
+          # 1.1.56: flat (ungrouped) virtualized list — grouped
+          # virtualization left the servers tab blank on Aref's PC.
+          if ($xaml -notmatch 'VirtualizingPanel.IsVirtualizing="True"') { throw "PERF GATE FAILED: list virtualization off" }
+          if ($xaml -match 'GroupStyle|IsVirtualizingWhenGrouping') { throw "PERF GATE FAILED: grouped list is back (blank servers tab)" }
+          if ($xaml -match 'background\.png|GlowA|GlowB') { throw "PERF GATE FAILED: background image/glow present (paint cost)" }
           $app = Get-Content dotnet-ui/Vpn5gWpf/App.xaml -Raw
           if ($app -match 'DropShadowEffect') { throw "PERF GATE FAILED: DropShadowEffect present (render saturation)" }
+          if ($app -match 'LightFx|DarkFx|RowShadow|DiscFx') { throw "RENDER GATE FAILED: storyboard targets a removed shadow element (nav/rows vanish on hover)" }
           $api = Get-Content dotnet-ui/Vpn5gWpf/ApiClient.cs -Raw
           if (($api | Select-String 'UseProxy = false' -AllMatches).Matches.Count -lt 2) { throw "PROXY GATE FAILED: HttpClient must bypass system proxy" }
           Write-Host "Ad/menu/perf/proxy gates passed."
