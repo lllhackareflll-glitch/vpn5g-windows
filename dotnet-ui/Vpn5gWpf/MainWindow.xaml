@@ -74,7 +74,7 @@
         </TextBlock>
       </StackPanel>
       <Button x:Name="BellButton" Grid.Column="1" Content="🔔" FontSize="16" Style="{StaticResource NeuGhostButtonStyle}" Click="BellButton_Click" ToolTip="اعلان‌ها"/>
-      <TextBlock x:Name="VersionText" Grid.Column="2" Text="v1.1.55" FontSize="12" Foreground="{StaticResource NeuMutedBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+      <TextBlock x:Name="VersionText" Grid.Column="2" Text="v1.1.56" FontSize="12" Foreground="{StaticResource NeuMutedBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
     </Grid>
 
     <!-- Announcement bar -->
@@ -224,7 +224,7 @@
               <Button x:Name="RecommendedConnectButton" Grid.Column="1" Content="اتصال" Style="{StaticResource NeuPrimaryButtonStyle}" VerticalAlignment="Center" Click="RecommendedConnectButton_Click"/>
             </Grid>
           </Border>
-          <!-- 1.1.55: IsSynchronizedWithCurrentItem=False — with sync on, a
+          <!-- 1.1.56: IsSynchronizedWithCurrentItem=False — with sync on, a
                    view Refresh moves the current item to the first server,
                    the ListBox "selects" it without a tap, and
                    SelectionChanged fires a connect + SwitchTab("home") +
@@ -527,7 +527,7 @@
       </Grid>
     </Border>
   </Grid>
-      <!-- 1.1.55: in-window ad overlay. The ad used to be a separate
+      <!-- 1.1.56: in-window ad overlay. The ad used to be a separate
          top-level Window (AdWindow) with a title bar — it appeared
          detached from the app and could be dragged anywhere on screen
          (Aref's report). Like Android, the ad now lives INSIDE the

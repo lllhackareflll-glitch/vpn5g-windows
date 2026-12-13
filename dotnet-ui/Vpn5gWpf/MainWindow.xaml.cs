@@ -89,7 +89,7 @@ public partial class MainWindow : Window
         get
         {
             var v = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
-            return v is null ? "1.1.55" : $"{v.Major}.{v.Minor}.{v.Build}";
+            return v is null ? "1.1.56" : $"{v.Major}.{v.Minor}.{v.Build}";
         }
     }
 

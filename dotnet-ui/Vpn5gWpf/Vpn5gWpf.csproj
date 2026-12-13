@@ -11,9 +11,9 @@
          main.go appVersion; a mismatch makes the UI replace its own
          fresh engine in a loop (CI run 48774776995: UI expected
          v1.1.51 while the engine answered v1.1.52). -->
-    <Version>1.1.55</Version>
-    <AssemblyVersion>1.1.55.0</AssemblyVersion>
-    <FileVersion>1.1.55.0</FileVersion>
+    <Version>1.1.56</Version>
+    <AssemblyVersion>1.1.56.0</AssemblyVersion>
+    <FileVersion>1.1.56.0</FileVersion>
     <ApplicationIcon>..\..\icon.ico</ApplicationIcon>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

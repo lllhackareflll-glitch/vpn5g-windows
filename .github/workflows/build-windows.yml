@@ -418,6 +418,58 @@ jobs:
             Write-Host "Silent uninstall OK: app stopped, files + registry keys removed."
           }
 
+      # 1.1.56 COMPLETE-UNINSTALL GATE (Aref: D:\TAHA VPN 5G stayed
+      # behind full of DLLs after uninstall). Install to a CUSTOM dir,
+      # plant leftover files Inno never logged, leave the app RUNNING
+      # with our system proxy set, then uninstall: the whole folder,
+      # processes, proxy, shortcuts and app data must all be gone.
+      - name: Custom-dir install, leftover DLLs, uninstall while running
+        shell: pwsh
+        run: |
+          $setup = ".\TAHA.VPN.5G.Setup.${{ matrix.arch }}.exe"
+          $appDir = Join-Path $env:TEMP "TAHA VPN 5G"
+          if (Test-Path $appDir) { Remove-Item $appDir -Recurse -Force }
+          $proc = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=$appDir" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Custom-dir silent install failed with exit code $($proc.ExitCode)" }
+          if (-not (Test-Path (Join-Path $appDir "Vpn5gWpf.exe"))) { throw "Vpn5gWpf.exe missing in custom dir $appDir" }
+          # Leftovers from an older version: not in the uninstall log.
+          Set-Content -Path (Join-Path $appDir "leftover-old.dll") -Value "stale"
+          New-Item -ItemType Directory -Path (Join-Path $appDir "old-subdir") -Force | Out-Null
+          Set-Content -Path (Join-Path $appDir "old-subdir\nested.dll") -Value "stale"
+          # App data + a desktop shortcut the uninstaller must sweep.
+          $cacheDir = Join-Path $env:LOCALAPPDATA "TAHA VPN 5G"
+          New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+          Set-Content -Path (Join-Path $cacheDir "leftover-cache.txt") -Value "stale"
+          $desktopLink = Join-Path ([Environment]::GetFolderPath("Desktop")) "TAHA VPN 5G.lnk"
+          Set-Content -Path $desktopLink -Value "stale"
+          # Our system proxy, as a connected tunnel would leave it.
+          $inet = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+          Set-ItemProperty -Path $inet -Name ProxyEnable -Value 1
+          Set-ItemProperty -Path $inet -Name ProxyServer -Value "127.0.0.1:10809"
+          # Leave the app running: uninstall must stop it itself.
+          $ui = Start-Process -FilePath (Join-Path $appDir "Vpn5gWpf.exe") -PassThru
+          Start-Sleep -Seconds 10
+          $unins = Join-Path $appDir "unins000.exe"
+          if (-not (Test-Path $unins)) { throw "unins000.exe missing in $appDir" }
+          $un = Start-Process -FilePath $unins -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
+          Write-Host "Uninstaller exit code: $($un.ExitCode)"
+          Start-Sleep -Seconds 5
+          if (Test-Path $appDir) {
+            Get-ChildItem $appDir -Recurse | ForEach-Object { Write-Host "LEFTOVER: $($_.FullName)" }
+            throw "COMPLETE-UNINSTALL GATE FAILED: custom install dir still present after uninstall"
+          }
+          foreach ($p in @("vpn5g-watchdog", "vpn5g", "Vpn5gWpf", "nmhost")) {
+            if (Get-Process $p -ErrorAction SilentlyContinue) { throw "$p still running after uninstall" }
+          }
+          $inetProps = Get-ItemProperty -Path $inet
+          if ($inetProps.ProxyEnable -ne 0) { throw "ProxyEnable not restored to 0 after uninstall" }
+          if ($inetProps.ProxyServer -eq "127.0.0.1:10809") { throw "ProxyServer still points at our inbound after uninstall" }
+          if (Test-Path $cacheDir) { throw "app data dir still present after uninstall" }
+          if (Test-Path $desktopLink) { throw "desktop shortcut still present after uninstall" }
+          $runProps = Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -ErrorAction SilentlyContinue
+          if ($runProps."TAHA VPN 5G Watchdog") { throw "Watchdog Run key still present after uninstall" }
+          Write-Host "Complete-uninstall gate passed: folder + leftovers + processes + proxy + shortcuts + app data all gone."
+
   smoke-test:
     needs: build
     runs-on: windows-latest

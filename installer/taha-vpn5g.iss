@@ -52,7 +52,7 @@
 ;
 ; This file must stay UTF-8 with BOM so the Persian text survives.
 
-#define AppVersion "1.1.55"
+#define AppVersion "1.1.56"
 #define AppName "TAHA VPN 5G"
 #define ExtensionID "piknplkcmlhcmpngpjobbcflldoeailb"
 #ifndef Arch
@@ -258,9 +258,18 @@ Filename: "{sys}\curl.exe"; Parameters: "-s -m 5 -X POST http://127.0.0.1:17890/
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM vpn5g-watchdog.exe"; Flags: runhidden
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM vpn5g.exe"; Flags: runhidden
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM Vpn5gWpf.exe"; Flags: runhidden
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM nmhost.exe"; Flags: runhidden
 
 [UninstallDelete]
 Type: files; Name: "{app}\com.taha97kh.vpn5g.json"
+; 1.1.56: leftovers from older installs/upgrades are not in the
+; uninstall log (Aref: D:\TAHA VPN 5G kept a folder full of DLLs after
+; uninstall). The Pascal code below deletes the WHOLE install tree in
+; usPostUninstall when it is provably ours (folder named
+; "TAHA VPN 5G" or carrying our marker file); these entries sweep the
+; known generated files even when the folder name was customised.
+Type: files; Name: "{app}\ui-status.json"
+Type: files; Name: "{app}\ui-status.log.jsonl"
 
 [Code]
 const
@@ -546,5 +555,125 @@ begin
   if CurStep = ssPostInstall then
   begin
     WriteNMHostManifest();
+    { Marker proving this folder is ours, so the uninstaller may delete
+      the whole tree (see IsOurInstallDir). }
+    SaveStringToFile(ExpandConstant('{app}\.taha-vpn5g-install'),
+      'TAHA VPN 5G {#AppVersion}', False);
+  end;
+end;
+
+{ ---- 1.1.56: complete uninstall -------------------------------------
+  Aref uninstalled and D:\TAHA VPN 5G stayed behind full of DLLs: Inno
+  only removes files recorded in its uninstall log, so anything an
+  older version/upgrade left there (or a locked file) survived. The
+  uninstaller now, in order: quits + kills watchdog/engine/UI/nmhost
+  ([UninstallRun] + StopEverything below), stops/deletes any service
+  of ours, restores the system proxy if it still points at our local
+  inbound, removes shortcuts and per-user app data, and finally
+  deletes the entire install directory including leftover DLLs. }
+
+procedure StopEverything();
+var
+  ResultCode: Integer;
+begin
+  Exec(ExpandConstant('{sys}\curl.exe'),
+    '-s -m 5 -X POST http://127.0.0.1:17890/api/quit',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  { Watchdog FIRST, or it restarts the engine we are about to kill. }
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM vpn5g-watchdog.exe',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM vpn5g.exe',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM Vpn5gWpf.exe',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM nmhost.exe',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  { No Windows service ships today (the watchdog is a user-session
+    process), but remove one if an older/future build registered it. }
+  Exec(ExpandConstant('{sys}\sc.exe'), 'stop "TAHA VPN 5G"',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\sc.exe'), 'delete "TAHA VPN 5G"',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\sc.exe'), 'stop vpn5g',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\sc.exe'), 'delete vpn5g',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(1000);
+end;
+
+{ Restore the system proxy ONLY if it still points at our inbound
+  (127.0.0.1:10809) — never touch a proxy the user set themselves. }
+procedure RestoreSystemProxy();
+var
+  Server: String;
+begin
+  if RegQueryStringValue(HKCU,
+       'Software\Microsoft\Windows\CurrentVersion\Internet Settings',
+       'ProxyServer', Server) then
+  begin
+    if Server = '127.0.0.1:10809' then
+    begin
+      RegWriteDWordValue(HKCU,
+        'Software\Microsoft\Windows\CurrentVersion\Internet Settings',
+        'ProxyEnable', 0);
+      RegDeleteValue(HKCU,
+        'Software\Microsoft\Windows\CurrentVersion\Internet Settings',
+        'ProxyServer');
+    end;
+  end;
+end;
+
+{ The install tree may be deleted wholesale only when it is provably
+  ours: the folder is named "TAHA VPN 5G" (default and Aref's
+  D:\TAHA VPN 5G alike) or it carries our marker file. A custom folder
+  with another name could be shared with other programs, so there we
+  leave the folder itself to Inno's logged-file removal. }
+function IsOurInstallDir(Dir: String): Boolean;
+begin
+  Result := (Length(Dir) > 3) and
+    ((CompareText(ExtractFileName(RemoveBackslashUnlessRoot(Dir)),
+        'TAHA VPN 5G') = 0) or
+     FileExists(Dir + '\.taha-vpn5g-install'));
+end;
+
+procedure DeleteTreeWithRetry(Dir: String);
+var
+  I: Integer;
+begin
+  for I := 1 to 5 do
+  begin
+    if not DirExists(Dir) then
+      Exit;
+    DelTree(Dir, True, True, True);
+    if not DirExists(Dir) then
+      Exit;
+    Sleep(1000);
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  AppDir: String;
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    StopEverything();
+    RestoreSystemProxy();
+  end
+  else if CurUninstallStep = usPostUninstall then
+  begin
+    { Shortcuts (Inno removes the ones it created; sweep any it did
+      not, e.g. a desktop icon from an install where the task was on). }
+    DeleteFile(ExpandConstant('{autodesktop}\{#AppName}.lnk'));
+    DeleteFile(ExpandConstant('{userdesktop}\{#AppName}.lnk'));
+    DeleteTreeWithRetry(ExpandConstant('{autoprograms}\{#AppName}'));
+    DeleteTreeWithRetry(ExpandConstant('{userprograms}\{#AppName}'));
+    { Per-user app data: cache, logs, settings — complete removal. }
+    DeleteTreeWithRetry(ExpandConstant('{localappdata}\{#AppName}'));
+    DeleteTreeWithRetry(ExpandConstant('{userappdata}\{#AppName}'));
+    { The whole install directory, leftover DLLs included. }
+    AppDir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+    if IsOurInstallDir(AppDir) then
+      DeleteTreeWithRetry(AppDir);
   end;
 end;
