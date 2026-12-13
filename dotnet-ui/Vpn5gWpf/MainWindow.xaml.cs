@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -29,6 +30,7 @@ public partial class MainWindow : Window
     private const string LocalAppFolder = "TAHA VPN 5G";
 
     private readonly ApiClient _api = new();
+    private readonly SemaphoreSlim _uiStatusLock = new(1, 1);
     private readonly DispatcherTimer _pollTimer;
     private readonly DispatcherTimer _updateCheckTimer;
     private readonly DispatcherTimer _updateStatusTimer;
@@ -444,14 +446,16 @@ public partial class MainWindow : Window
                 realized = ServersList.ItemContainerGenerator.Status == System.Windows.Controls.Primitives.GeneratorStatus.ContainersGenerated ? ServersList.Items.Count : 0,
                 at = DateTime.UtcNow.ToString("o"),
             });
-            _ = Task.Run(() =>
+            _ = Task.Run(async () =>
             {
+                await _uiStatusLock.WaitAsync().ConfigureAwait(false);
                 try
                 {
                     File.WriteAllText(Path.Combine(dir, "ui-status.json"), json);
                     File.AppendAllText(Path.Combine(dir, "ui-status.log.jsonl"), json + "\n");
                 }
                 catch { }
+                finally { _uiStatusLock.Release(); }
             });
         }
         catch { }
