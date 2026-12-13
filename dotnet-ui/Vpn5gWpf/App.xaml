@@ -51,11 +51,9 @@
             <ControlTemplate TargetType="Button">
               <Border x:Name="ShadowLight" CornerRadius="14" Background="{TemplateBinding Background}">
                 <Border.Effect>
-                  <DropShadowEffect x:Name="LightFx" Color="{StaticResource NeuLightColor}" Direction="315" ShadowDepth="4" BlurRadius="8" Opacity="0.9"/>
                 </Border.Effect>
                 <Border x:Name="ShadowDark" CornerRadius="14" Background="Transparent">
                   <Border.Effect>
-                    <DropShadowEffect x:Name="DarkFx" Color="{StaticResource NeuDarkColor}" Direction="135" ShadowDepth="4" BlurRadius="8" Opacity="0.65"/>
                   </Border.Effect>
                   <Border x:Name="Body" CornerRadius="14" Background="{TemplateBinding Background}" RenderTransformOrigin="0.5,0.5">
                     <Border.RenderTransform><ScaleTransform ScaleX="1" ScaleY="1"/></Border.RenderTransform>
@@ -190,7 +188,6 @@
         <Setter Property="Padding" Value="14"/>
         <Setter Property="Effect">
           <Setter.Value>
-            <DropShadowEffect Color="{StaticResource NeuDarkColor}" Direction="135" ShadowDepth="4" BlurRadius="10" Opacity="0.5"/>
           </Setter.Value>
         </Setter>
       </Style>
@@ -270,7 +267,6 @@
                   </TransformGroup>
                 </Border.RenderTransform>
                 <Border.Effect>
-                  <DropShadowEffect x:Name="RowShadow" Color="{StaticResource NeuDarkColor}" Direction="135" ShadowDepth="2" BlurRadius="6" Opacity="0"/>
                 </Border.Effect>
                 <ContentPresenter/>
               </Border>
@@ -379,7 +375,6 @@
                 <Ellipse x:Name="Thumb" Width="22" Height="22" Fill="White" HorizontalAlignment="Left" Margin="3,0,0,0">
                   <Ellipse.RenderTransform><TranslateTransform X="0"/></Ellipse.RenderTransform>
                   <Ellipse.Effect>
-                    <DropShadowEffect Color="{StaticResource NeuDarkColor}" Direction="135" ShadowDepth="1" BlurRadius="3" Opacity="0.6"/>
                   </Ellipse.Effect>
                 </Ellipse>
               </Border>
@@ -440,7 +435,6 @@
                 <Grid.RenderTransform><ScaleTransform ScaleX="1" ScaleY="1"/></Grid.RenderTransform>
                 <Ellipse x:Name="Disc" Fill="{TemplateBinding Background}" Stroke="#FFFFFF" StrokeThickness="2" Margin="10">
                   <Ellipse.Effect>
-                    <DropShadowEffect x:Name="DiscFx" Color="{StaticResource NeuDarkColor}" Direction="135" ShadowDepth="5" BlurRadius="12" Opacity="0.7"/>
                   </Ellipse.Effect>
                 </Ellipse>
                 <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>

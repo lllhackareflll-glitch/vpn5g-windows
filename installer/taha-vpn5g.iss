@@ -52,7 +52,7 @@
 ;
 ; This file must stay UTF-8 with BOM so the Persian text survives.
 
-#define AppVersion "1.1.54"
+#define AppVersion "1.1.55"
 #define AppName "TAHA VPN 5G"
 #define ExtensionID "piknplkcmlhcmpngpjobbcflldoeailb"
 #ifndef Arch
@@ -116,7 +116,7 @@ SolidCompression=yes
 ; never reached the install step. The portable ZIP (1.1.52) kills
 ; non-answering orphans on launch, so running it once unblocks the
 ; installer.
-; 1.1.54: NO SetupMutex. It made setup REFUSE to install while the
+; 1.1.55: NO SetupMutex. It made setup REFUSE to install while the
 ; old app/engine was running, so an upgrade over a running old version
 ; silently never happened and the user kept seeing the old broken UI.
 ; PrepareToInstall below now closes the running app itself (watchdog
@@ -520,7 +520,7 @@ begin
   SaveStringToFile(ManifestPath, Json, False);
 end;
 
-{ 1.1.54: close any running copy before installing, in watchdog ->
+{ 1.1.55: close any running copy before installing, in watchdog ->
   engine -> UI order (killing the engine while the watchdog lives
   makes it restart the engine). Upgrading over a running old version
   must replace it, never refuse and never leave the old UI in front. }

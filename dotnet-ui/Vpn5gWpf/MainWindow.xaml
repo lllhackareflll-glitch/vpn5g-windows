@@ -50,18 +50,6 @@
           <TranslateTransform x:Name="GlowBTransform"/>
         </Ellipse.RenderTransform>
       </Ellipse>
-      <Grid.Triggers>
-        <EventTrigger RoutedEvent="Grid.Loaded">
-          <BeginStoryboard>
-            <Storyboard RepeatBehavior="Forever" AutoReverse="True">
-              <DoubleAnimation Storyboard.TargetName="GlowATransform" Storyboard.TargetProperty="X" From="0" To="60" Duration="0:0:26"/>
-              <DoubleAnimation Storyboard.TargetName="GlowATransform" Storyboard.TargetProperty="Y" From="0" To="40" Duration="0:0:32"/>
-              <DoubleAnimation Storyboard.TargetName="GlowBTransform" Storyboard.TargetProperty="X" From="0" To="-50" Duration="0:0:30"/>
-              <DoubleAnimation Storyboard.TargetName="GlowBTransform" Storyboard.TargetProperty="Y" From="0" To="-35" Duration="0:0:24"/>
-            </Storyboard>
-          </BeginStoryboard>
-        </EventTrigger>
-      </Grid.Triggers>
     </Grid>
     <Grid Margin="16,12,16,8">
     <Grid.RowDefinitions>
@@ -86,7 +74,7 @@
         </TextBlock>
       </StackPanel>
       <Button x:Name="BellButton" Grid.Column="1" Content="🔔" FontSize="16" Style="{StaticResource NeuGhostButtonStyle}" Click="BellButton_Click" ToolTip="اعلان‌ها"/>
-      <TextBlock x:Name="VersionText" Grid.Column="2" Text="v1.1.54" FontSize="12" Foreground="{StaticResource NeuMutedBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+      <TextBlock x:Name="VersionText" Grid.Column="2" Text="v1.1.55" FontSize="12" Foreground="{StaticResource NeuMutedBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
     </Grid>
 
     <!-- Announcement bar -->
@@ -236,7 +224,7 @@
               <Button x:Name="RecommendedConnectButton" Grid.Column="1" Content="اتصال" Style="{StaticResource NeuPrimaryButtonStyle}" VerticalAlignment="Center" Click="RecommendedConnectButton_Click"/>
             </Grid>
           </Border>
-          <!-- 1.1.54: IsSynchronizedWithCurrentItem=False — with sync on, a
+          <!-- 1.1.55: IsSynchronizedWithCurrentItem=False — with sync on, a
                    view Refresh moves the current item to the first server,
                    the ListBox "selects" it without a tap, and
                    SelectionChanged fires a connect + SwitchTab("home") +
@@ -245,7 +233,11 @@
           <ListBox x:Name="ServersList" Grid.Row="6" Margin="0,8,0,0" Background="Transparent" BorderThickness="0"
                    IsSynchronizedWithCurrentItem="False"
                    ItemContainerStyle="{StaticResource NeuServerRowStyle}" SelectionChanged="ServersList_SelectionChanged"
-                   ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                   ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                   VirtualizingPanel.IsVirtualizing="True"
+                   VirtualizingPanel.IsVirtualizingWhenGrouping="True"
+                   VirtualizingPanel.VirtualizationMode="Recycling"
+                   ScrollViewer.CanContentScroll="True">
             <ListBox.GroupStyle>
               <GroupStyle>
                 <GroupStyle.HeaderTemplate>
@@ -535,7 +527,7 @@
       </Grid>
     </Border>
   </Grid>
-      <!-- 1.1.54: in-window ad overlay. The ad used to be a separate
+      <!-- 1.1.55: in-window ad overlay. The ad used to be a separate
          top-level Window (AdWindow) with a title bar — it appeared
          detached from the app and could be dragged anywhere on screen
          (Aref's report). Like Android, the ad now lives INSIDE the

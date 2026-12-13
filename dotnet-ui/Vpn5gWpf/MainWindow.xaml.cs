@@ -87,7 +87,7 @@ public partial class MainWindow : Window
         get
         {
             var v = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
-            return v is null ? "1.1.54" : $"{v.Major}.{v.Minor}.{v.Build}";
+            return v is null ? "1.1.55" : $"{v.Major}.{v.Minor}.{v.Build}";
         }
     }
 
@@ -441,10 +441,18 @@ public partial class MainWindow : Window
                 navVisible = BottomNav.Visibility == Visibility.Visible && BottomNav.Opacity > 0.99,
                 windows = System.Windows.Application.Current?.Windows.Cast<System.Windows.Window>().Count(w => w is not LanguagePickerWindow) ?? -1,
                 adOverlay = AdOverlay.Visibility == Visibility.Visible,
+                realized = ServersList.ItemContainerGenerator.Status == System.Windows.Controls.Primitives.GeneratorStatus.ContainersGenerated ? ServersList.Items.Count : 0,
                 at = DateTime.UtcNow.ToString("o"),
             });
-            File.WriteAllText(Path.Combine(dir, "ui-status.json"), json);
-            File.AppendAllText(Path.Combine(dir, "ui-status.log.jsonl"), json + "\n");
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    File.WriteAllText(Path.Combine(dir, "ui-status.json"), json);
+                    File.AppendAllText(Path.Combine(dir, "ui-status.log.jsonl"), json + "\n");
+                }
+                catch { }
+            });
         }
         catch { }
     }
@@ -1169,18 +1177,19 @@ public partial class MainWindow : Window
                     // the Dispatcher, or WPF throws InvalidOperationException
                     // ("The calling thread cannot access this object") and
                     // the app dies ~2s after launch. (1.1.46 crash fix.)
-                    Dispatcher.Invoke(() =>
+                    Dispatcher.BeginInvoke(() =>
                     {
                         _engineVersion = null;
+                        EngineErrorText.Text = "موتور برنامه پاسخ نمی‌دهد (پورت محلی 17890)؛ در حال تلاش دوباره…";
                         EngineErrorBar.Visibility = Visibility.Visible;
-                        StatusBarText.Text = "ارتباط با برنامه قطع شد.";
+                        StatusBarText.Text = "ارتباط با موتور قطع شد.";
                     });
                 }
                 return;
             }
             _pollFailures = 0;
             _status = status;
-            Dispatcher.Invoke(() =>
+            Dispatcher.BeginInvoke(() =>
             {
                 _engineVersion = status.Version;
                 EngineErrorBar.Visibility = Visibility.Collapsed;

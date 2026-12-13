@@ -70,7 +70,12 @@ jobs:
           $xaml = Get-Content dotnet-ui/Vpn5gWpf/MainWindow.xaml -Raw
           if ($xaml -notmatch 'AdOverlay') { throw "AD GATE FAILED: AdOverlay missing from MainWindow.xaml" }
           if ($xaml -notmatch 'IsSynchronizedWithCurrentItem="False"') { throw "MENU GATE FAILED: ServersList current-item sync is on — a view refresh auto-selects a server and jumps tabs" }
-          Write-Host "Ad/menu gates passed: overlay only, no current-item sync."
+          if ($xaml -notmatch 'IsVirtualizingWhenGrouping="True"') { throw "PERF GATE FAILED: grouped list virtualization off" }
+          $app = Get-Content dotnet-ui/Vpn5gWpf/App.xaml -Raw
+          if ($app -match 'DropShadowEffect') { throw "PERF GATE FAILED: DropShadowEffect present (render saturation)" }
+          $api = Get-Content dotnet-ui/Vpn5gWpf/ApiClient.cs -Raw
+          if (($api | Select-String 'UseProxy = false' -AllMatches).Matches.Count -lt 2) { throw "PROXY GATE FAILED: HttpClient must bypass system proxy" }
+          Write-Host "Ad/menu/perf/proxy gates passed."
       - name: Set up .NET 8
         uses: actions/setup-dotnet@v4
         with:

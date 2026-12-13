@@ -344,13 +344,13 @@ public sealed class ApiClient : IDisposable
         PropertyNameCaseInsensitive = true,
     };
 
-    private readonly HttpClient _http = new()
+    private readonly HttpClient _http = new(new SocketsHttpHandler { UseProxy = false })
     {
         BaseAddress = new Uri(EngineBaseUrl),
         Timeout = TimeSpan.FromSeconds(8),
     };
 
-    private readonly HttpClient _remote = new()
+    private readonly HttpClient _remote = new(new SocketsHttpHandler { UseProxy = false })
     {
         Timeout = TimeSpan.FromSeconds(6),
     };
