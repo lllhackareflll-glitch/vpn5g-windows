@@ -489,17 +489,40 @@ func sortServersForDisplay(list []*ServerEntry) {
 	})
 }
 
+// stickyFreeIDs remembers the previous free-20 so the set does not
+// reshuffle under the user while probes complete: without this, a
+// server shown as free could turn VIP (403) between the list paint
+// and the tap (proven by the 1.1.56 real-use CI gate).
+var stickyFreeMu sync.Mutex
+var stickyFreeIDs = map[string]bool{}
+
 // applyFreeFlags marks the free-20 (Android selectFreeGuids): real-probed
 // first by delay, then TCP-live fill — ping > 0 only, never -1 or 0.
+// Previously-free servers that are still alive keep their slot.
 func applyFreeFlags(list []*ServerEntry) {
 	ordered := make([]*ServerEntry, len(list))
 	copy(ordered, list)
 	sortServersForDisplay(ordered)
+	stickyFreeMu.Lock()
+	prev := stickyFreeIDs
+	stickyFreeMu.Unlock()
 	for _, e := range list {
 		e.Free = false
 	}
 	n := 0
 	for _, e := range ordered {
+		if n >= freeLimit {
+			break
+		}
+		if prev[e.ID] && e.PingMs > 0 {
+			e.Free = true
+			n++
+		}
+	}
+	for _, e := range ordered {
+		if e.Free {
+			continue
+		}
 		if n >= freeLimit {
 			break
 		}
@@ -524,6 +547,15 @@ func applyFreeFlags(list []*ServerEntry) {
 			n++
 		}
 	}
+	next := map[string]bool{}
+	for _, e := range list {
+		if e.Free {
+			next[e.ID] = true
+		}
+	}
+	stickyFreeMu.Lock()
+	stickyFreeIDs = next
+	stickyFreeMu.Unlock()
 }
 
 // probeTLS runs the TCP (+TLS handshake when applicable) probe over the

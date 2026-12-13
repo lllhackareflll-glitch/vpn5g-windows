@@ -523,7 +523,16 @@ jobs:
             $candidates = @($servers.servers | Where-Object { $_.free -and $_.allowed } | Sort-Object ping_ms | Select-Object -First 20)
             if ($candidates.Count -eq 0) { throw "REAL-USE GATE FAILED: no free allowed server to connect to" }
             $connected = $false
+            $tried = @{}
             foreach ($cand in $candidates) {
+              if ($connected) { break }
+              # Re-fetch: free-20 may refresh; pick a currently-free one.
+              try {
+                $fresh = Invoke-RestMethod -Uri http://127.0.0.1:17890/api/servers -TimeoutSec 5 -NoProxy
+                $pick = @($fresh.servers | Where-Object { $_.free -and $_.allowed -and -not $tried[$_.id] } | Sort-Object ping_ms | Select-Object -First 1)
+                if ($pick.Count -gt 0) { $cand = $pick[0] }
+              } catch {}
+              $tried[$cand.id] = $true
               try {
                 $body = @{ server_id = $cand.id; via = "extension" } | ConvertTo-Json
                 $res = Invoke-RestMethod -Uri http://127.0.0.1:17890/api/connect -Method Post -Body $body -ContentType "application/json" -TimeoutSec 20 -NoProxy
